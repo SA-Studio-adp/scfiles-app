@@ -2,7 +2,10 @@ package com.scfiles.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
@@ -21,6 +24,10 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.delay
 import com.scfiles.app.data.Entry
+import com.scfiles.app.data.Person
+import com.scfiles.app.data.TmdbCredits
+import com.scfiles.app.data.castPeople
+import com.scfiles.app.data.crewPeople
 import com.scfiles.app.data.Repo
 import com.scfiles.app.data.TmdbTitle
 import com.scfiles.app.data.prettyTitle
@@ -84,4 +91,62 @@ fun PosterCard(e: Entry, modifier: Modifier = Modifier, progress: Float? = null,
         val sub = subtitle ?: e.extras?.takeIf { it.isNotBlank() }?.uppercase()
         if (sub != null) Text(sub, color = Amber, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
+}
+
+
+/** Portrait photo + name (+ role), like the website's cast row. */
+@Composable
+fun PersonCard(p: Person, modifier: Modifier = Modifier) {
+    Column(modifier.width(96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(12.dp)).background(Surface2)
+                .border(1.dp, Color(0x14FFFFFF), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            val url = tmdbImage(p.photo, "w185")
+            if (url != null) {
+                AsyncImage(model = url, contentDescription = p.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                Text(p.name.take(1).uppercase(), color = Muted, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Text(
+            p.name, color = TextC.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 15.sp,
+            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 7.dp),
+        )
+        if (!p.subtitle.isNullOrBlank()) {
+            Text(p.subtitle, color = Muted, fontSize = 10.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+        }
+    }
+}
+
+/** "Cast" and "Crew" rows. Nothing is drawn while the credits are missing/empty. */
+@Composable
+fun CastCrewSections(credits: TmdbCredits?, horizontalPadding: Int = 16) {
+    if (credits == null) return
+    val cast = remember(credits) { credits.castPeople() }
+    val crew = remember(credits) { credits.crewPeople() }
+    Column {
+    if (cast.isNotEmpty()) {
+        PersonSectionTitle("Cast", horizontalPadding)
+        LazyRow(contentPadding = PaddingValues(horizontal = horizontalPadding.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(cast) { PersonCard(it) }
+        }
+    }
+    if (crew.isNotEmpty()) {
+        PersonSectionTitle("Crew", horizontalPadding)
+        LazyRow(contentPadding = PaddingValues(horizontal = horizontalPadding.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(crew) { PersonCard(it) }
+        }
+    }
+    }
+}
+
+@Composable
+private fun PersonSectionTitle(text: String, horizontalPadding: Int) {
+    Text(
+        text, color = TextC, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = horizontalPadding.dp, end = horizontalPadding.dp, top = 22.dp, bottom = 10.dp),
+    )
 }

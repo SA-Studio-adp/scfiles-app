@@ -79,6 +79,8 @@ private class Playable(
     val sources: List<Source>,
     val subs: Map<String, String>,
     val next: Pair<Int, Int>?,
+    val tmdbId: Long?,
+    val isSeries: Boolean,
 )
 
 private fun resolve(cat: Catalog, id: String, season: Int, episode: Int): Playable? {
@@ -87,10 +89,10 @@ private fun resolve(cat: Catalog, id: String, season: Int, episode: Int): Playab
         val sn = s.seasons.firstOrNull { it.season_number == season } ?: return null
         val ep = sn.episodes.firstOrNull { it.ep_number == episode } ?: return null
         val nextEp = sn.episodes.filter { it.ep_number > episode }.minByOrNull { it.ep_number }
-        return Playable("${prettyTitle(id)} · S$season E$episode", ep.sources, ep.subs, nextEp?.let { season to it.ep_number })
+        return Playable("${prettyTitle(id)} · S$season E$episode", ep.sources, ep.subs, nextEp?.let { season to it.ep_number }, s.tmdbId, true)
     }
     val m = cat.movie(id) ?: cat.collectionMovie(id) ?: return null
-    return Playable(prettyTitle(id), m.sources, m.subtitles.orEmpty().filterValues { it.isNotBlank() }, null)
+    return Playable(prettyTitle(id), m.sources, m.subtitles.orEmpty().filterValues { it.isNotBlank() }, null, m.tmdbId, false)
 }
 
 private val langNames = mapOf("en" to "English", "ta" to "Tamil", "hi" to "Hindi", "te" to "Telugu", "ml" to "Malayalam", "kn" to "Kannada")
@@ -139,6 +141,7 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
     var controlsVisible by remember { mutableStateOf(true) }
     var menuOpen by remember { mutableStateOf(false) }
     var subsDialog by remember { mutableStateOf(false) }
+    var infoDialog by remember { mutableStateOf(false) }
 
     /* ───── landscape + immersive while playing ───── */
     DisposableEffect(Unit) {
@@ -359,6 +362,7 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White) }
                 Text(p.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
 
+                TextButton(onClick = { infoDialog = true }) { Text("Info", color = Amber, fontWeight = FontWeight.Bold) }
                 if (ext.isNotEmpty() || emb.isNotEmpty()) {
                     TextButton(onClick = { subsDialog = true }) {
                         Text(if (choice == SubChoice.Off) "CC" else "CC ●", color = Amber, fontWeight = FontWeight.Bold)
@@ -389,6 +393,32 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
                 }
             }
         }
+    }
+
+    if (infoDialog) {
+        val tmdb = p.tmdbId
+        val meta by produceState<TmdbTitle?>(null, tmdb) { value = tmdb?.let { if (p.isSeries) Repo.seriesMeta(it) else Repo.movieMeta(it) } }
+        val credits by produceState<TmdbCredits?>(null, tmdb) { value = tmdb?.let { Repo.credits(it, p.isSeries) } }
+        val epMeta by produceState<TmdbEpisode?>(null, tmdb, season, episode) {
+            value = if (p.isSeries && tmdb != null) Repo.seasonMeta(tmdb, season)?.episodes?.firstOrNull { it.episode_number == episode } else null
+        }
+        AlertDialog(
+            onDismissRequest = { infoDialog = false },
+            confirmButton = { TextButton(onClick = { infoDialog = false }) { Text("Close", color = Amber) } },
+            title = { Text(meta?.displayTitle?.takeIf { it.isNotBlank() } ?: p.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (p.isSeries) {
+                        Text("Season $season · Episode $episode" + (epMeta?.name?.takeIf { it.isNotBlank() }?.let { "  ·  $it" } ?: ""), color = Amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    val overview = (if (p.isSeries) epMeta?.overview?.takeIf { it.isNotBlank() } else null) ?: meta?.overview
+                    if (!overview.isNullOrBlank()) {
+                        Text(overview, color = TextC.copy(alpha = 0.85f), fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 8.dp))
+                    }
+                    CastCrewSections(credits, horizontalPadding = 0)
+                }
+            },
+        )
     }
 
     if (subsDialog) {

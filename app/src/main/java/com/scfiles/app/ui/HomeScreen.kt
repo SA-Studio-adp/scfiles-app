@@ -75,13 +75,12 @@ fun HomeScreen(
                             }
                         }
                     }
-                    if (cat.collections.isNotEmpty()) {
-                        item { SectionTitle("Collections") }
-                        item {
-                            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(cat.collections.entries.toList(), key = { it.key }) { (key, c) ->
-                                    CollectionCard(c, Modifier.width(240.dp)) { onCollection(key) }
-                                }
+                    item { SectionTitle("Movies", "See all") { onLibrary("movies") } }
+                    item {
+                        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(cat.movies.take(40), key = { it.id }) { m ->
+                                val e = Entry(m.id, m.tmdbId, false, m.extras)
+                                PosterCard(e, Modifier.width(120.dp)) { onOpen(e) }
                             }
                         }
                     }
@@ -96,12 +95,13 @@ fun HomeScreen(
                             }
                         }
                     }
-                    item { SectionTitle("Movies", "See all") { onLibrary("movies") } }
-                    item {
-                        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(cat.movies.take(40), key = { it.id }) { m ->
-                                val e = Entry(m.id, m.tmdbId, false, m.extras)
-                                PosterCard(e, Modifier.width(120.dp)) { onOpen(e) }
+                    if (cat.collections.isNotEmpty()) {
+                        item { SectionTitle("Collections") }
+                        item {
+                            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(cat.collections.entries.toList(), key = { it.key }) { (key, c) ->
+                                    CollectionCard(c, Modifier.width(240.dp)) { onCollection(key) }
+                                }
                             }
                         }
                     }

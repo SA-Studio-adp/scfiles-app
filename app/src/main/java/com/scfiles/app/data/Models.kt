@@ -105,6 +105,40 @@ data class TmdbEpisode(
 
 @Serializable data class TmdbSeason(val episodes: List<TmdbEpisode> = emptyList())
 
+@Serializable
+data class CastMember(val id: Long = 0, val name: String = "", val character: String? = null, val profile_path: String? = null)
+
+@Serializable
+data class CrewMember(val id: Long = 0, val name: String = "", val job: String? = null, val profile_path: String? = null)
+
+@Serializable
+data class TmdbCredits(val cast: List<CastMember> = emptyList(), val crew: List<CrewMember> = emptyList())
+
+/** A person card: cast member (subtitle = character) or crew (subtitle = their jobs). */
+data class Person(val name: String, val subtitle: String?, val photo: String?)
+
+private val KEY_JOBS = listOf(
+    "Director", "Writer", "Screenplay", "Story", "Novel", "Creator",
+    "Producer", "Executive Producer", "Original Music Composer", "Music", "Director of Photography", "Editor",
+)
+
+/** Same cast the website shows (first 14), as cards. */
+fun TmdbCredits.castPeople(max: Int = 14): List<Person> =
+    cast.filter { it.name.isNotBlank() }.take(max).map { Person(it.name, it.character?.takeIf { c -> c.isNotBlank() }, it.profile_path) }
+
+/** Key crew: director, writers, producers, music, cinematography, editing; one card per person with all their jobs. */
+fun TmdbCredits.crewPeople(max: Int = 12): List<Person> =
+    crew.filter { it.name.isNotBlank() && it.job in KEY_JOBS }
+        .groupBy { it.name }
+        .map { (name, items) ->
+            val jobs = items.mapNotNull { it.job }.distinct().sortedBy { KEY_JOBS.indexOf(it) }
+            Triple(name, jobs, items.firstNotNullOfOrNull { it.profile_path })
+        }
+        .sortedBy { KEY_JOBS.indexOf(it.second.firstOrNull()) }
+        .take(max)
+        .map { Person(it.first, it.second.joinToString(" · "), it.third) }
+
+
 /* ───────────── whole catalog ───────────── */
 
 class Catalog(

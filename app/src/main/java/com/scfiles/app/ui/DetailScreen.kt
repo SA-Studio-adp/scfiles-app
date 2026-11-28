@@ -58,6 +58,9 @@ fun DetailScreen(id: String, initialSeason: Int = 0, onBack: () -> Unit, onPlay:
                 value = if (series != null && tmdbId != null) Repo.seasonMeta(tmdbId, seasonSel) else null
             }
 
+            val credits by produceState<TmdbCredits?>(null, tmdbId, series != null) {
+                value = tmdbId?.let { Repo.credits(it, series != null) }
+            }
             val last = progress.firstOrNull { it.id == id }
             val firstEp = seasons.firstOrNull()?.let { s -> s.episodes.minByOrNull { it.ep_number }?.let { s.season_number to it.ep_number } }
 
@@ -126,8 +129,11 @@ fun DetailScreen(id: String, initialSeason: Int = 0, onBack: () -> Unit, onPlay:
                     }
                 }
 
+                item { CastCrewSections(credits) }
+
                 if (series != null && seasons.isNotEmpty()) {
                     item {
+                      Column {
                         Text("Episodes", color = TextC, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 10.dp))
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(seasons, key = { it.season_number }) { s ->
@@ -142,6 +148,7 @@ fun DetailScreen(id: String, initialSeason: Int = 0, onBack: () -> Unit, onPlay:
                                 )
                             }
                         }
+                      }
                     }
                     val eps = seasons.firstOrNull { it.season_number == seasonSel }?.episodes.orEmpty().sortedBy { it.ep_number }
                     items(eps, key = { "$seasonSel:${it.ep_number}" }) { ep ->

@@ -133,4 +133,9 @@ object Repo {
 
     suspend fun seasonMeta(id: Long, season: Int): TmdbSeason? =
         tmdbRaw("/tv/$id/season/$season?language=en-US")?.let { runCatching { Api.json.decodeFromString<TmdbSeason>(it) }.getOrNull() }
+
+    /** Same call the website makes: /movie|tv/{id}/credits */
+    suspend fun credits(id: Long, series: Boolean): TmdbCredits? =
+        tmdbRaw("/${if (series) "tv" else "movie"}/$id/credits?language=en-US")
+            ?.let { runCatching { Api.json.decodeFromString<TmdbCredits>(it) }.getOrNull() }
 }

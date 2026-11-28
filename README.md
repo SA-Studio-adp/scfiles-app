@@ -6,10 +6,11 @@ stream bot's `/dl/` links.
 
 | Screen | What it does |
 |---|---|
-| Home | Continue watching, Collections, Series, Movies (cached, opens instantly) |
+| Home | Continue watching, Movies, Series, Collections (cached, opens instantly) |
 | Search / Library | Filters by title slug (same as the site) + collection names |
-| Detail | Backdrop, rating/year/runtime/genres, overview, qualities, seasons + episodes with stills |
-| Player | Media3 ExoPlayer: landscape immersive, seek/speed, **audio-track switching**, subtitle menu (CC) with **delay ±0.1/0.5 s** (remembered per title), quality switch that keeps your position, resume, auto-next episode, **Chromecast** |
+| Detail | Backdrop, rating/year/runtime/genres, overview, qualities, **cast & crew**, seasons + episodes with stills |
+| Collections | Like the website: an "Enter Collection" screen starts the looping theme music (`bg-music`), with a Theme/Pause button |
+| Player | Media3 ExoPlayer: landscape immersive, seek/speed, **audio-track switching**, **Info** button (overview + cast & crew of the movie / episode), subtitle menu (CC) with **delay ±0.1/0.5 s** (remembered per title), quality switch that keeps your position, resume, auto-next episode, **Chromecast** |
 | Share | Share button on every movie, series, episode and collection |
 
 Embedded subtitles and audio tracks need **no server work and no custom demuxer**: ExoPlayer reads the
