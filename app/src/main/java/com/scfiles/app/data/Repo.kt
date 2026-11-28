@@ -8,9 +8,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -30,43 +30,79 @@ object Repo {
         File(dir, "tmdb").mkdirs()
     }
 
-    private val movieSer = ListSerializer(Movie.serializer())
-    private val seriesSer = ListSerializer(Series.serializer())
-    private val colSer = MapSerializer(String.serializer(), MovieCollection.serializer())
+    /* The API may repeat ids and the odd entry may not match the model: never let one bad item sink the list. */
+    private fun <T> parseList(raw: String, ser: KSerializer<T>): List<T> {
+        val arr: JsonArray = when (val root = Api.json.parseToJsonElement(raw)) {
+            is JsonArray -> root
+            is JsonObject -> (root.values.firstOrNull { it is JsonArray } as? JsonArray) ?: error("unexpected response shape")
+            else -> error("unexpected response")
+        }
+        return arr.mapNotNull { runCatching { Api.json.decodeFromJsonElement(ser, it) }.getOrNull() }
+    }
 
-    private fun readDisk(): Catalog? = runCatching {
-        Catalog(
-            Api.json.decodeFromString(movieSer, File(dir, "movies.json").readText()),
-            Api.json.decodeFromString(seriesSer, File(dir, "series.json").readText()),
-            Api.json.decodeFromString(colSer, File(dir, "collections.json").readText()),
-        )
-    }.getOrNull()
+    private fun parseCollections(raw: String): Map<String, MovieCollection> {
+        val root = Api.json.parseToJsonElement(raw) as? JsonObject ?: error("unexpected response shape")
+        return root.mapNotNull { (k, v) ->
+            runCatching { Api.json.decodeFromJsonElement(MovieCollection.serializer(), v) }.getOrNull()?.let { k to it }
+        }.toMap()
+    }
 
-    /** Shows the cached catalog instantly (if any), then refreshes from the backend. */
-    suspend fun load() {
+    private fun parseMovies(raw: String) = parseList(raw, Movie.serializer()).distinctBy { it.id }
+    private fun parseSeries(raw: String) = parseList(raw, Series.serializer()).distinctBy { it.id }
+
+    private fun readDisk(): Catalog? {
+        fun text(n: String) = runCatching { File(dir, n).readText() }.getOrNull()
+        val m = text("movies.json")?.let { runCatching { parseMovies(it) }.getOrNull() }
+        val s = text("series.json")?.let { runCatching { parseSeries(it) }.getOrNull() }
+        val c = text("collections.json")?.let { runCatching { parseCollections(it) }.getOrNull() }
+        if (m == null && s == null && c == null) return null
+        return Catalog(m.orEmpty(), s.orEmpty(), c.orEmpty())
+    }
+
+    private class Fetched<T>(val raw: String?, val value: T?, val note: String?)
+
+    private suspend fun <T> fetch(name: String, parse: (String) -> T): Fetched<T> =
+        try {
+            val raw = Api.get("${Api.BASE}/$name")
+            Fetched(raw, parse(raw), null)
+        } catch (e: Exception) {
+            Fetched(null, null, "$name: ${e.message ?: e.javaClass.simpleName}")
+        }
+
+    /**
+     * Shows the cached catalog instantly (if any), then refreshes from the backend.
+     * Each endpoint is independent (like the website): one failing does not hide the others.
+     * Returns true when at least one endpoint answered.
+     */
+    suspend fun load(): Boolean {
         _error.value = null
         if (_catalog.value == null) readDisk()?.let { _catalog.value = it }
-        try {
-            val (m, s, c) = coroutineScope {
-                val a = async { Api.get("${Api.BASE}/movies") }
-                val b = async { Api.get("${Api.BASE}/series") }
-                val d = async { Api.get("${Api.BASE}/collections") }
-                Triple(a.await(), b.await(), d.await())
-            }
-            val cat = Catalog(
-                Api.json.decodeFromString(movieSer, m),
-                Api.json.decodeFromString(seriesSer, s),
-                Api.json.decodeFromString(colSer, c),
-            )
-            _catalog.value = cat
-            runCatching {
-                File(dir, "movies.json").writeText(m)
-                File(dir, "series.json").writeText(s)
-                File(dir, "collections.json").writeText(c)
-            }
-        } catch (e: Exception) {
-            if (_catalog.value == null) _error.value = e.message ?: "Could not load"
+        val (m, s, c) = coroutineScope {
+            val a = async { fetch("movies") { parseMovies(it) } }
+            val b = async { fetch("series") { parseSeries(it) } }
+            val d = async { fetch("collections") { parseCollections(it) } }
+            Triple(a.await(), b.await(), d.await())
         }
+        val prev = _catalog.value
+        val anyOk = m.value != null || s.value != null || c.value != null
+        val movies = m.value ?: prev?.movies.orEmpty()
+        val series = s.value ?: prev?.series.orEmpty()
+        val cols = c.value ?: prev?.collections.orEmpty()
+
+        if (!anyOk || (movies.isEmpty() && series.isEmpty() && cols.isEmpty())) {
+            if (prev == null) {
+                val notes = listOfNotNull(m.note, s.note, c.note)
+                _error.value = if (notes.isEmpty()) "The server returned no titles." else notes.joinToString("\n")
+            }
+            return prev != null
+        }
+        _catalog.value = Catalog(movies, series, cols)
+        runCatching {
+            m.raw?.let { File(dir, "movies.json").writeText(it) }
+            s.raw?.let { File(dir, "series.json").writeText(it) }
+            c.raw?.let { File(dir, "collections.json").writeText(it) }
+        }
+        return true
     }
 
     /* ───────────── TMDB with memory + disk cache ───────────── */
@@ -78,7 +114,11 @@ object Repo {
         if (fresh) runCatching { f.readText() }.getOrNull()?.let { tmdbMem[path] = it; return it }
         return tmdbGate.withPermit {
             try {
-                Api.tmdb(path).also { tmdbMem[path] = it; runCatching { f.writeText(it) } }
+                Api.tmdb(path).also {
+                    if (!it.trimStart().startsWith("{\"error\"") && !it.contains("\"success\":false")) {
+                        tmdbMem[path] = it; runCatching { f.writeText(it) }
+                    }
+                }
             } catch (e: Exception) {
                 if (f.exists()) runCatching { f.readText() }.getOrNull() else null   // stale beats nothing
             }

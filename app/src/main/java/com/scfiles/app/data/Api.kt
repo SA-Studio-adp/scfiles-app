@@ -19,10 +19,19 @@ object Api {
         .readTimeout(90, TimeUnit.SECONDS)
         .build()
 
+    /** Same identity the website uses, so a backend that checks Origin / User-Agent treats the app like the site. */
+    private fun request(url: String) = Request.Builder().url(url)
+        .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
+        .header("Accept", "application/json, text/plain, */*")
+        .header("Origin", "https://scfiles.vercel.app")
+        .header("Referer", "https://scfiles.vercel.app/")
+        .build()
+
     suspend fun get(url: String): String = withContext(Dispatchers.IO) {
-        client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-            if (!r.isSuccessful) error("HTTP ${r.code}")
-            r.body?.string() ?: error("empty body")
+        client.newCall(request(url)).execute().use { r ->
+            val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful) error("HTTP ${r.code} ${body.replace(Regex("\\s+"), " ").take(80)}".trim())
+            body
         }
     }
 

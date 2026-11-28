@@ -14,10 +14,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.delay
 import com.scfiles.app.data.Entry
 import com.scfiles.app.data.Repo
 import com.scfiles.app.data.TmdbTitle
@@ -35,6 +37,16 @@ fun Tag(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun Loading(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Amber) }
+}
+
+@Composable
+fun LoadingHint(hint: String) {
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(4_000); slow = true }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        CircularProgressIndicator(color = Amber)
+        if (slow) Text(hint, color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 16.dp, start = 32.dp, end = 32.dp))
+    }
 }
 
 @Composable

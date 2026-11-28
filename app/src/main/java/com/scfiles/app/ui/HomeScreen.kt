@@ -107,10 +107,11 @@ fun HomeScreen(
             }
             error != null -> Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Couldn't load the catalog", color = TextC, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text("The server may be waking up. Try again in a moment.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp, bottom = 16.dp))
+                Text("The server may be waking up. Try again in a moment.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                Text(error.orEmpty(), color = Muted.copy(alpha = 0.7f), fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp, bottom = 16.dp))
                 Button(onClick = { scope.launch { Repo.load() } }, colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black)) { Text("Retry") }
             }
-            else -> Loading()
+            else -> LoadingHint("Waking up the server…\nThe free server can take up to a minute on first open.")
         }
     }
 }

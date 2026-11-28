@@ -3,6 +3,7 @@ package com.scfiles.app.ui
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -15,7 +16,10 @@ import com.scfiles.app.data.Repo
 @Composable
 fun AppNav(link: Uri? = null, onLinkHandled: () -> Unit = {}) {
     val nav = rememberNavController()
-    LaunchedEffect(Unit) { Repo.load() }
+    LaunchedEffect(Unit) {
+        var tries = 0
+        while (!Repo.load() && tries < 3) { tries++; delay(4_000L * tries) }   // Render free tier: first call can fail while it boots
+    }
 
     fun detail(id: String) = nav.navigate("detail?id=${Uri.encode(id)}")
     fun player(id: String, s: Int, e: Int) = nav.navigate("player?id=${Uri.encode(id)}&s=$s&e=$e")
