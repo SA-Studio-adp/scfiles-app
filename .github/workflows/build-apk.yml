@@ -1,0 +1,48 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Restore release keystore (optional)
+        if: env.KEYSTORE_B64 != ''
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Rename
+        run: cp app/build/outputs/apk/release/app-release.apk SCFiles.apk
+
+      - name: Signing fingerprint for assetlinks.json
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          H=$("$APKSIGNER" verify --print-certs SCFiles.apk | grep -m1 "SHA-256 digest" | awk '{print $NF}')
+          FP=$(echo "$H" | tr a-f A-F | sed 's/../&:/g; s/:$//')
+          echo "### Put this in .well-known/assetlinks.json of BOTH SC-Files-main and scfiles-test-main" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$FP\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "$FP"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SCFiles-apk
+          path: SCFiles.apk
