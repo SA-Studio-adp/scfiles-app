@@ -5,18 +5,45 @@ on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: read
+
 jobs:
   apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
     steps:
       - uses: actions/checkout@v4
 
+      # Works whether the project sits in the repo root or inside a sub-folder.
+      - name: Locate the Android project
+        id: proj
+        run: |
+          F=$(find . -maxdepth 3 -name settings.gradle.kts | head -1)
+          if [ -z "$F" ]; then
+            echo "::error::settings.gradle.kts not found. Upload the project files (app/, build.gradle.kts, settings.gradle.kts, ...) to the repo."
+            exit 1
+          fi
+          D=$(dirname "$F")
+          echo "dir=$D" >> "$GITHUB_OUTPUT"
+          echo "Android project folder: $D"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
+
+      # Do not rely on the runner image shipping an Android SDK: install it and accept the licenses.
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+
+      # Gradle itself comes from here, so a missing/non-executable ./gradlew or wrapper jar cannot break the build.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
 
       - name: Restore release keystore (optional)
         if: env.KEYSTORE_B64 != ''
@@ -28,21 +55,37 @@ jobs:
           echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
 
       - name: Build release APK
-        run: ./gradlew --no-daemon assembleRelease
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: gradle --no-daemon --stacktrace assembleRelease
 
-      - name: Rename
-        run: cp app/build/outputs/apk/release/app-release.apk SCFiles.apk
-
-      - name: Signing fingerprint for assetlinks.json
+      - name: Collect APK
+        working-directory: ${{ steps.proj.outputs.dir }}
         run: |
-          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          H=$("$APKSIGNER" verify --print-certs SCFiles.apk | grep -m1 "SHA-256 digest" | awk '{print $NF}')
-          FP=$(echo "$H" | tr a-f A-F | sed 's/../&:/g; s/:$//')
-          echo "### Put this in .well-known/assetlinks.json of BOTH SC-Files-main and scfiles-test-main" >> "$GITHUB_STEP_SUMMARY"
-          echo "\`$FP\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "$FP"
+          APK=$(find app/build/outputs/apk/release -name "*.apk" | head -1)
+          if [ -z "$APK" ]; then echo "::error::Gradle finished but produced no APK"; exit 1; fi
+          cp "$APK" "$GITHUB_WORKSPACE/SCFiles.apk"
+          ls -la "$GITHUB_WORKSPACE/SCFiles.apk"
+
+      # Never fails the build: only prints the certificate fingerprint to paste into assetlinks.json
+      - name: Signing fingerprint for assetlinks.json
+        continue-on-error: true
+        run: |
+          set +e
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=$(ls "$SDK"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          if [ -n "$APKSIGNER" ]; then
+            H=$("$APKSIGNER" verify --print-certs "$GITHUB_WORKSPACE/SCFiles.apk" | grep -m1 "SHA-256 digest" | awk '{print $NF}')
+            FP=$(echo "$H" | tr a-f A-F | sed 's/../&:/g; s/:$//')
+            echo "### Put this in .well-known/assetlinks.json of BOTH SC-Files-main and scfiles-test-main" >> "$GITHUB_STEP_SUMMARY"
+            echo "SHA256: $FP" >> "$GITHUB_STEP_SUMMARY"
+            echo "SHA256: $FP"
+          else
+            echo "apksigner not found, skipping fingerprint"
+          fi
+          exit 0
 
       - uses: actions/upload-artifact@v4
         with:
           name: SCFiles-apk
           path: SCFiles.apk
+          if-no-files-found: error
