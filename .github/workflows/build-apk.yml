@@ -2,11 +2,20 @@ name: Build APK
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "1.0.1"
+        required: true
+        default: "1.0.1"
+      notes:
+        description: "Initial Commit"
+        required: false
+        default: "Bug fixes and improvements"
   push:
     tags: ["v*"]
 
 permissions:
-  contents: read
+  contents: write          # needed to publish the release the app downloads
 
 jobs:
   apk:
@@ -14,10 +23,11 @@ jobs:
     timeout-minutes: 45
     env:
       KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+      IN_VERSION: ${{ inputs.version }}
+      IN_NOTES: ${{ inputs.notes }}
     steps:
       - uses: actions/checkout@v4
 
-      # Works whether the project sits in the repo root or inside a sub-folder.
       - name: Locate the Android project
         id: proj
         run: |
@@ -30,22 +40,40 @@ jobs:
           echo "dir=$D" >> "$GITHUB_OUTPUT"
           echo "Android project folder: $D"
 
+      # versionCode = minutes since 1970: always grows, so every new build counts as an update
+      - name: Compute version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VN="$IN_VERSION"; NOTES="$IN_NOTES"
+          else
+            VN="${GITHUB_REF_NAME#v}"; NOTES="Update $VN"
+          fi
+          echo "VERSION_NAME=$VN" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$(( $(date +%s) / 60 ))" >> "$GITHUB_ENV"
+          {
+            echo "RELEASE_NOTES<<EOF_NOTES"
+            echo "$NOTES"
+            echo "EOF_NOTES"
+          } >> "$GITHUB_ENV"
+
+      - name: Warn when not signed with your own key
+        if: env.KEYSTORE_B64 == ''
+        run: echo "::warning::No KEYSTORE_BASE64 secret. This APK is signed with a temporary key, so it will NOT be published as an update (phones with an earlier build could not install it). Add the keystore secrets, see README."
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      # Do not rely on the runner image shipping an Android SDK: install it and accept the licenses.
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0"
 
-      # Gradle itself comes from here, so a missing/non-executable ./gradlew or wrapper jar cannot break the build.
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
 
-      - name: Restore release keystore (optional)
+      - name: Restore release keystore
         if: env.KEYSTORE_B64 != ''
         run: |
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
@@ -56,7 +84,7 @@ jobs:
 
       - name: Build release APK
         working-directory: ${{ steps.proj.outputs.dir }}
-        run: gradle --no-daemon --stacktrace assembleRelease
+        run: gradle --no-daemon --stacktrace assembleRelease -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME"
 
       - name: Collect APK
         working-directory: ${{ steps.proj.outputs.dir }}
@@ -66,7 +94,21 @@ jobs:
           cp "$APK" "$GITHUB_WORKSPACE/SCFiles.apk"
           ls -la "$GITHUB_WORKSPACE/SCFiles.apk"
 
-      # Never fails the build: only prints the certificate fingerprint to paste into assetlinks.json
+      # The app reads version.json from the latest release and downloads SCFiles.apk from it.
+      - name: Publish release (this is what triggers the in-app update)
+        if: env.KEYSTORE_B64 != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v$VERSION_NAME"
+          jq -n --argjson vc "$VERSION_CODE" --arg vn "$VERSION_NAME" \
+                --arg url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/SCFiles.apk" \
+                --arg notes "$RELEASE_NOTES" \
+                '{versionCode:$vc, versionName:$vn, apkUrl:$url, notes:$notes, force:false, minVersionCode:0}' > version.json
+          cat version.json
+          gh release delete "$TAG" --yes 2>/dev/null || true
+          gh release create "$TAG" SCFiles.apk version.json --title "SC Files $VERSION_NAME" --notes "$RELEASE_NOTES" --target "$GITHUB_SHA" --latest
+
       - name: Signing fingerprint for assetlinks.json
         continue-on-error: true
         run: |
@@ -79,8 +121,6 @@ jobs:
             echo "### Put this in .well-known/assetlinks.json of BOTH SC-Files-main and scfiles-test-main" >> "$GITHUB_STEP_SUMMARY"
             echo "SHA256: $FP" >> "$GITHUB_STEP_SUMMARY"
             echo "SHA256: $FP"
-          else
-            echo "apksigner not found, skipping fingerprint"
           fi
           exit 0
 
