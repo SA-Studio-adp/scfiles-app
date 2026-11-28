@@ -78,6 +78,8 @@ fun AppNav(link: Uri? = null, onLinkHandled: () -> Unit = {}) {
         }
     }
 
+    UpdateGate()
+
     /* a tapped https://scfiles.vercel.app/... link */
     LaunchedEffect(link) {
         val uri = link ?: return@LaunchedEffect

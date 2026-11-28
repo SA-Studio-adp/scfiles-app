@@ -22,6 +22,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -102,7 +105,21 @@ fun HomeScreen(
                             }
                         }
                     }
-                    item { Spacer(Modifier.height(32.dp)) }
+                    item {
+                        val ctx = LocalContext.current
+                        Text(
+                            "Version ${Updater.versionName(ctx)}  ·  Check for updates",
+                            color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                scope.launch {
+                                    runCatching { Updater.check(ctx, manual = true) }.fold(
+                                        { if (it == null) Toast.makeText(ctx, "You're up to date", Toast.LENGTH_SHORT).show() },
+                                        { Toast.makeText(ctx, "Couldn't check for updates", Toast.LENGTH_SHORT).show() },
+                                    )
+                                }
+                            }.padding(vertical = 28.dp),
+                        )
+                    }
                 }
             }
             error != null -> Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {

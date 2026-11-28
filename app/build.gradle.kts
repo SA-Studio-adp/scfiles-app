@@ -13,8 +13,9 @@ android {
         applicationId = "com.scfiles.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        // CI passes -PversionCode / -PversionName; the code must grow with every release or phones won't update
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("versionName") as String?) ?: "1.0.0"
     }
 
     // Release signing comes from env vars (the GitHub workflow sets them from repo secrets).

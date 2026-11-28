@@ -50,6 +50,23 @@ The Cast button appears in the player when the phone has Google Play services an
 Playback moves to the TV and back with the same position. Limits: Chromecast plays MP4 best; MKV works only on
 newer Cast devices (Google TV / Ultra); subtitles are not shown on the TV.
 
+## Updating the app (in-app updates)
+Users never reinstall manually after the first install:
+1. You change the code and push it to GitHub.
+2. Actions → **Build APK** → Run workflow → type the new version (e.g. `1.0.2`) and a short "what's new".
+3. The workflow builds the APK, signs it, and publishes a GitHub **Release** with `SCFiles.apk` + `version.json`.
+4. Every phone checks `version.json` when the app opens (and via *Version … · Check for updates* at the bottom of Home).
+   If it is newer, an **Update available** dialog downloads the APK and opens Android's installer.
+
+Rules that make this work:
+- **Always sign with the same keystore** (the four `KEYSTORE_*` secrets). Without them the workflow builds but does **not** publish a release,
+  because phones refuse an update signed with a different key.
+- The first build that contains the updater must be installed by hand once (uninstall an older, differently-signed copy first).
+- Each user must allow "Install unknown apps" for SC Files once; the app opens that screen for them.
+- The repo must be **public** (the app downloads from `…/releases/latest/download/`). Private repo? Host `version.json` and the APK on your site
+  and change `MANIFEST_URL` in `data/Updater.kt`. If your repo is not `SA-Studio-adp/scfiles-app`, change it there too.
+- To force everyone to update, edit `force` / `minVersionCode` in `version.json` on the release.
+
 ## Install / distribute
 Host `SCFiles.apk` on your site. Users open it and allow "Install unknown apps" for their browser.
 
