@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "1.0.1"
+        description: "Version name, e.g. 1.0.1"
         required: true
         default: "1.0.1"
       notes:
-        description: "Initial Commit"
+        description: "What's new (shown in the app's update dialog)"
         required: false
         default: "Bug fixes and improvements"
   push:
