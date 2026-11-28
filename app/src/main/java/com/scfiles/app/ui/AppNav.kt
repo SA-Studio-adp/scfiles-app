@@ -1,0 +1,83 @@
+package com.scfiles.app.ui
+
+import android.net.Uri
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.scfiles.app.data.Entry
+import com.scfiles.app.data.Links
+import com.scfiles.app.data.Repo
+
+@Composable
+fun AppNav(link: Uri? = null, onLinkHandled: () -> Unit = {}) {
+    val nav = rememberNavController()
+    LaunchedEffect(Unit) { Repo.load() }
+
+    fun detail(id: String) = nav.navigate("detail?id=${Uri.encode(id)}")
+    fun player(id: String, s: Int, e: Int) = nav.navigate("player?id=${Uri.encode(id)}&s=$s&e=$e")
+
+    NavHost(nav, startDestination = "home") {
+        composable("home") {
+            HomeScreen(
+                onOpen = { e: Entry -> detail(e.id) },
+                onCollection = { key -> nav.navigate("grid?kind=${Uri.encode("collection:$key")}") },
+                onSearch = { nav.navigate("grid?kind=search") },
+                onLibrary = { kind -> nav.navigate("grid?kind=$kind") },
+                onResume = { p -> if (p.season > 0) player(p.id, p.season, p.episode) else player(p.id, 0, 0) },
+            )
+        }
+        composable("grid?kind={kind}", arguments = listOf(navArgument("kind") { type = NavType.StringType; defaultValue = "search" })) { b ->
+            GridScreen(
+                kind = b.arguments?.getString("kind") ?: "search",
+                onBack = { nav.popBackStack() },
+                onOpen = { e -> detail(e.id) },
+                onCollection = { key -> nav.navigate("grid?kind=${Uri.encode("collection:$key")}") },
+            )
+        }
+        composable(
+            "detail?id={id}&s={s}",
+            arguments = listOf(
+                navArgument("id") { type = NavType.StringType; defaultValue = "" },
+                navArgument("s") { type = NavType.IntType; defaultValue = 0 },
+            ),
+        ) { b ->
+            DetailScreen(
+                id = b.arguments?.getString("id").orEmpty(),
+                initialSeason = b.arguments?.getInt("s") ?: 0,
+                onBack = { nav.popBackStack() },
+                onPlay = { id, s, e -> player(id, s, e) },
+            )
+        }
+        composable(
+            "player?id={id}&s={s}&e={e}",
+            arguments = listOf(
+                navArgument("id") { type = NavType.StringType; defaultValue = "" },
+                navArgument("s") { type = NavType.IntType; defaultValue = 0 },
+                navArgument("e") { type = NavType.IntType; defaultValue = 0 },
+            ),
+        ) { b ->
+            val id = b.arguments?.getString("id").orEmpty()
+            val s = b.arguments?.getInt("s") ?: 0
+            val e = b.arguments?.getInt("e") ?: 0
+            PlayerScreen(
+                id = id, season = s, episode = e,
+                onBack = { nav.popBackStack() },
+                onNext = { ns, ne ->
+                    nav.popBackStack()
+                    player(id, ns, ne)
+                },
+            )
+        }
+    }
+
+    /* a tapped https://scfiles.vercel.app/... link */
+    LaunchedEffect(link) {
+        val uri = link ?: return@LaunchedEffect
+        Links.route(uri)?.let { nav.navigate(it) }
+        onLinkHandled()
+    }
+}

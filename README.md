@@ -1,0 +1,61 @@
+# SC Files for Android (native: Kotlin + Jetpack Compose + Media3)
+
+Native Android client for the SC Files catalog. It uses the same backend as the website
+(`/api/movies`, `/api/series`, `/api/collections`, `/api/tmdb`) and plays files straight from your
+stream bot's `/dl/` links.
+
+| Screen | What it does |
+|---|---|
+| Home | Continue watching, Collections, Series, Movies (cached, opens instantly) |
+| Search / Library | Filters by title slug (same as the site) + collection names |
+| Detail | Backdrop, rating/year/runtime/genres, overview, qualities, seasons + episodes with stills |
+| Player | Media3 ExoPlayer: landscape immersive, seek/speed, **audio-track switching**, subtitle menu (CC) with **delay ±0.1/0.5 s** (remembered per title), quality switch that keeps your position, resume, auto-next episode, **Chromecast** |
+| Share | Share button on every movie, series, episode and collection |
+
+Embedded subtitles and audio tracks need **no server work and no custom demuxer**: ExoPlayer reads the
+MKV/MP4 tracks itself.
+
+## Build the APK
+
+### A) On GitHub (no Android Studio)
+1. Push this folder to a GitHub repo.
+2. (Once) create a signing key so updates install over each other:
+   `keytool -genkeypair -v -keystore release.jks -alias scfiles -keyalg RSA -keysize 2048 -validity 10000`
+   then `base64 -w0 release.jks` and add these repo secrets (Settings → Secrets → Actions):
+   `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` (= `scfiles`), `KEY_PASSWORD`.
+   Keep `release.jks` safe: lose it and users must uninstall to update.
+3. Actions → **Build APK** → Run workflow → download the `SCFiles-apk` artifact → `SCFiles.apk`.
+
+### B) Android Studio
+Open the folder, let Gradle sync, then Build → Generate Signed App Bundle / APK (or run on a device).
+Or in a terminal: `./gradlew assembleRelease` (APK in `app/build/outputs/apk/release/`).
+
+## Share links open the app (App Links)
+Share buttons create normal website links, e.g. `https://scfiles.vercel.app/movie/<id>`,
+`/series/<id>/season/<s>/episode/<e>`, `/collection/<key>`.
+- App installed → Android opens the link in the app.
+- Not installed → it simply opens the website.
+
+One-time setup so Android *verifies* the app for your domain:
+1. Run the **Build APK** workflow. Open the run → **Summary**: it prints the signing fingerprint.
+2. Paste it into `.well-known/assetlinks.json` of **both** `SC-Files-main` and `scfiles-test-main` (placeholders are already there) and deploy both sites.
+   Check `https://scfiles.vercel.app/.well-known/assetlinks.json` and `https://scfiles-test.vercel.app/.well-known/assetlinks.json` open in a browser.
+3. Reinstall the APK. (Always sign with the same keystore, otherwise the fingerprint changes.)
+
+If a link still opens the browser: Android Settings → Apps → SC Files → *Open by default* → add `scfiles.vercel.app`.
+Links from `scfiles-test.vercel.app` open the app too. Share buttons create `scfiles.vercel.app` links; change `HOST` in `data/Links.kt` to share test links instead. Hosts are listed in the manifest `<data android:host>`.
+
+## Chromecast
+The Cast button appears in the player when the phone has Google Play services and a Cast device is on the Wi-Fi.
+Playback moves to the TV and back with the same position. Limits: Chromecast plays MP4 best; MKV works only on
+newer Cast devices (Google TV / Ultra); subtitles are not shown on the TV.
+
+## Install / distribute
+Host `SCFiles.apk` on your site. Users open it and allow "Install unknown apps" for their browser.
+
+## Notes
+- Needs JDK 17. minSdk 24 (Android 7+).
+- Audio codecs: ExoPlayer plays AAC/AC3/E-AC3 where the phone supports them; DTS usually does not play on phones.
+- The backend is on Render's free tier and can take up to ~1 minute to wake: the home screen shows a retry.
+- Subtitle delay: subtitle files (.srt/.vtt) can be moved earlier or later; tracks inside the video can only be delayed.
+- Constants worth knowing: backend URL in `data/Api.kt`; app id in `app/build.gradle.kts`.

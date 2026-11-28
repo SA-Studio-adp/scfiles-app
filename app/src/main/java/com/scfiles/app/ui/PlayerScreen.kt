@@ -1,0 +1,432 @@
+package com.scfiles.app.ui
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.os.Handler
+import android.os.Looper
+import android.view.ContextThemeWrapper
+import android.view.View
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.cast.CastPlayer
+import androidx.media3.cast.SessionAvailabilityListener
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import androidx.mediarouter.app.MediaRouteButton
+import com.google.android.gms.cast.framework.CastButtonFactory
+import com.google.android.gms.cast.framework.CastContext
+import com.scfiles.app.R
+import com.scfiles.app.data.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
+
+private fun Context.findActivity(): Activity? {
+    var c = this
+    while (c is ContextWrapper) { if (c is Activity) return c; c = c.baseContext }
+    return null
+}
+
+private class Playable(
+    val title: String,
+    val sources: List<Source>,
+    val subs: Map<String, String>,
+    val next: Pair<Int, Int>?,
+)
+
+private fun resolve(cat: Catalog, id: String, season: Int, episode: Int): Playable? {
+    if (season > 0) {
+        val s = cat.seriesById(id) ?: return null
+        val sn = s.seasons.firstOrNull { it.season_number == season } ?: return null
+        val ep = sn.episodes.firstOrNull { it.ep_number == episode } ?: return null
+        val nextEp = sn.episodes.filter { it.ep_number > episode }.minByOrNull { it.ep_number }
+        return Playable("${prettyTitle(id)} · S$season E$episode", ep.sources, ep.subs, nextEp?.let { season to it.ep_number })
+    }
+    val m = cat.movie(id) ?: cat.collectionMovie(id) ?: return null
+    return Playable(prettyTitle(id), m.sources, m.subtitles.orEmpty().filterValues { it.isNotBlank() }, null)
+}
+
+private val langNames = mapOf("en" to "English", "ta" to "Tamil", "hi" to "Hindi", "te" to "Telugu", "ml" to "Malayalam", "kn" to "Kannada")
+
+private class ExtSub(val lang: String, val label: String, val cues: List<SubCue>)
+private class EmbTrack(val group: Tracks.Group, val index: Int, val label: String)
+
+private sealed interface SubChoice {
+    data object Off : SubChoice
+    data class Ext(val i: Int) : SubChoice
+    data class Emb(val i: Int) : SubChoice
+}
+
+private fun trackLabel(f: Format): String =
+    f.label?.takeIf { it.isNotBlank() } ?: f.language?.let { langNames[it.take(2)] ?: it.uppercase() } ?: "Track"
+
+@Composable
+fun PlayerScreen(id: String, season: Int, episode: Int, onBack: () -> Unit, onNext: (Int, Int) -> Unit) {
+    val catalog by Repo.catalog.collectAsStateWithLifecycle()
+    val cat = catalog
+    val playable = remember(cat, id, season, episode) { cat?.let { resolve(it, id, season, episode) } }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        when {
+            cat == null -> Loading()
+            playable == null || playable.sources.isEmpty() -> Column(
+                Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("No playable source for this title", color = TextC)
+                TextButton(onClick = onBack) { Text("Go back", color = Amber) }
+            }
+            else -> PlayerContent(id, season, episode, playable, onBack, onNext)
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, onBack: () -> Unit, onNext: (Int, Int) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val key = if (season > 0) "$id:s$season:e$episode" else id
+
+    var quality by remember(key) { mutableIntStateOf(p.sources.first().quality) }
+    val qualityNow by rememberUpdatedState(quality)
+    var controlsVisible by remember { mutableStateOf(true) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var subsDialog by remember { mutableStateOf(false) }
+
+    /* ───── landscape + immersive while playing ───── */
+    DisposableEffect(Unit) {
+        val act = ctx.findActivity()
+        val ctrl = act?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        ctrl?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        ctrl?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            ctrl?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    /* ───── local player (text rendering is done by our overlay, so the built-in one stays off until a track is chosen) ───── */
+    val exo = remember(key) {
+        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(20_000).setReadTimeoutMs(30_000)
+        ExoPlayer.Builder(ctx)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 90_000, 2_500, 5_000).build())
+            .build()
+            .also {
+                it.trackSelectionParameters = it.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                it.playWhenReady = true
+            }
+    }
+
+    /* the player currently driving the UI: exo, or the CastPlayer while casting */
+    val active = remember(exo) { mutableStateOf<Player>(exo) }
+    var castPlayer by remember(exo) { mutableStateOf<CastPlayer?>(null) }
+    var castReady by remember { mutableStateOf(false) }
+    var started by remember(key) { mutableStateOf(false) }
+
+    suspend fun loadInto(target: Player, pos: Long, play: Boolean) {
+        val src = p.sources.firstOrNull { it.quality == qualityNow } ?: p.sources.first()
+        val item = if (target is CastPlayer) {
+            MediaItem.Builder().setUri(src.url).setMimeType(Api.mimeOf(src.url))
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(p.title).build()).build()
+        } else MediaItem.fromUri(src.url)
+        target.setMediaItem(item, pos)
+        target.prepare()
+        target.playWhenReady = play
+    }
+
+    fun transfer(to: Player, from: Player) {
+        val pos = from.currentPosition
+        val play = from.playWhenReady
+        from.pause(); from.stop()
+        active.value = to
+        scope.launch { loadInto(to, pos, play) }
+    }
+
+    /* first load resumes the saved position; quality switches keep the current one (also while casting) */
+    LaunchedEffect(quality) {
+        val t = active.value
+        val pos = if (!started) (Prefs.get(key)?.posMs ?: 0L) else t.currentPosition
+        val play = if (!started) true else t.playWhenReady
+        started = true
+        loadInto(t, pos, play)
+    }
+
+    /* ───── Chromecast ───── */
+    LaunchedEffect(exo) {
+        runCatching {
+            CastContext.getSharedInstance(ctx.applicationContext, Executors.newSingleThreadExecutor())
+                .addOnSuccessListener { cc ->
+                    castReady = true
+                    val cp = CastPlayer(cc)
+                    cp.setSessionAvailabilityListener(object : SessionAvailabilityListener {
+                        override fun onCastSessionAvailable() = transfer(cp, exo)
+                        override fun onCastSessionUnavailable() = transfer(exo, cp)
+                    })
+                    castPlayer = cp
+                    if (cp.isCastSessionAvailable) transfer(cp, exo)
+                }
+        }
+    }
+
+    /* ───── subtitles: files (.srt/.vtt) + tracks inside the video, one overlay, one delay control ───── */
+    var ext by remember(key) { mutableStateOf<List<ExtSub>>(emptyList()) }
+    var emb by remember(key) { mutableStateOf<List<EmbTrack>>(emptyList()) }
+    var choice by remember(key) { mutableStateOf<SubChoice>(SubChoice.Off) }
+    var offsetMs by remember(key) { mutableIntStateOf(0) }        // > 0: subtitles appear later
+    var cueText by remember { mutableStateOf("") }
+    val choiceNow by rememberUpdatedState(choice)
+    val offsetNow by rememberUpdatedState(offsetMs)
+
+    LaunchedEffect(key) { offsetMs = Prefs.getOffset(key) }
+    LaunchedEffect(key) {
+        val loaded = p.subs.entries.map { (lang, url) ->
+            async { runCatching { ExtSub(lang, langNames[lang] ?: lang.uppercase(), SubParser.parse(Api.get(url))) }.getOrNull() }
+        }.awaitAll().filterNotNull().filter { it.cues.isNotEmpty() }
+        ext = loaded
+        if (choice == SubChoice.Off) loaded.indexOfFirst { it.lang == "en" }.takeIf { it >= 0 }?.let { choice = SubChoice.Ext(it) }
+    }
+
+    /* the built-in text pipeline is only on while an embedded track is chosen */
+    LaunchedEffect(choice, emb) {
+        cueText = ""
+        val b = exo.trackSelectionParameters.buildUpon()
+        when (val c = choice) {
+            is SubChoice.Emb -> emb.getOrNull(c.i)?.let { t ->
+                b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(t.group.mediaTrackGroup, t.index))
+            }
+            else -> b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        }
+        exo.trackSelectionParameters = b.build()
+    }
+
+    /* subtitle file: look the cue up at (position − delay): works for both earlier and later */
+    LaunchedEffect(choice, ext, offsetMs, active.value) {
+        val c = choice
+        if (c !is SubChoice.Ext || active.value !== exo) return@LaunchedEffect
+        val cues = ext.getOrNull(c.i)?.cues ?: return@LaunchedEffect
+        while (true) {
+            cueText = SubParser.at(cues, exo.currentPosition - offsetMs)?.text.orEmpty()
+            delay(120)
+        }
+    }
+
+    /* progress, auto-next, embedded cues, track list */
+    DisposableEffect(exo, castPlayer) {
+        val handler = Handler(Looper.getMainLooper())
+        val l = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) {
+                    val d = active.value.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+                    CoroutineScope(Dispatchers.IO).launch { Prefs.save(Progress(key, id, season, episode, d, d)) }
+                    p.next?.let { onNext(it.first, it.second) }
+                }
+            }
+            override fun onTracksChanged(tracks: Tracks) {
+                emb = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g ->
+                    (0 until g.length).filter { g.isTrackSupported(it) }.map { EmbTrack(g, it, trackLabel(g.getTrackFormat(it))) }
+                }
+            }
+            override fun onCues(cueGroup: CueGroup) {
+                if (choiceNow !is SubChoice.Emb) return
+                val txt = SubParser.clean(cueGroup.cues.joinToString("\n") { it.text?.toString().orEmpty() })
+                val d = offsetNow.coerceAtLeast(0).toLong()          // embedded tracks can only be delayed, not advanced
+                if (d == 0L) cueText = txt else handler.postDelayed({ cueText = txt }, d)
+            }
+            override fun onPositionDiscontinuity(o: Player.PositionInfo, n: Player.PositionInfo, reason: Int) {
+                handler.removeCallbacksAndMessages(null)
+            }
+        }
+        exo.addListener(l)
+        castPlayer?.addListener(l)
+        onDispose {
+            handler.removeCallbacksAndMessages(null)
+            exo.removeListener(l)
+            castPlayer?.removeListener(l)
+        }
+    }
+    DisposableEffect(exo) {
+        onDispose {
+            val pl = active.value
+            val pos = pl.currentPosition; val dur = pl.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+            CoroutineScope(Dispatchers.IO).launch { Prefs.save(Progress(key, id, season, episode, pos, dur)) }
+            exo.release()
+        }
+    }
+    DisposableEffect(castPlayer) {
+        val cp = castPlayer
+        onDispose { cp?.setSessionAvailabilityListener(null); cp?.release() }
+    }
+    LaunchedEffect(exo) {
+        while (true) {
+            delay(5_000)
+            val pl = active.value
+            if (pl.isPlaying) Prefs.save(Progress(key, id, season, episode, pl.currentPosition, pl.duration.takeIf { it != C.TIME_UNSET } ?: 0L))
+        }
+    }
+
+    /* ───── UI ───── */
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { c ->
+                PlayerView(c).apply {
+                    player = exo
+                    useController = true
+                    keepScreenOn = true
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShowSubtitleButton(false)             // we have our own subtitle menu (files + embedded + delay)
+                    subtitleView?.visibility = View.GONE
+                    setShowNextButton(false)
+                    setShowPreviousButton(false)
+                    setControllerShowTimeoutMs(3_500)
+                    setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v ->
+                        controlsVisible = v == View.VISIBLE
+                        if (v != View.VISIBLE) menuOpen = false
+                    })
+                }
+            },
+            update = { it.player = active.value },
+        )
+
+        if (cueText.isNotBlank() && active.value === exo) {
+            Text(
+                cueText,
+                color = Color.White, fontSize = 18.sp, textAlign = TextAlign.Center, lineHeight = 24.sp, fontWeight = FontWeight.Medium,
+                style = TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 4f)),
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = if (controlsVisible) 92.dp else 28.dp, start = 48.dp, end = 48.dp)
+                    .background(Color(0x66000000), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+
+        AnimatedVisibility(visible = controlsVisible, modifier = Modifier.align(Alignment.TopStart)) {
+            Row(
+                Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
+                    .statusBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                Text(p.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+
+                if (ext.isNotEmpty() || emb.isNotEmpty()) {
+                    TextButton(onClick = { subsDialog = true }) {
+                        Text(if (choice == SubChoice.Off) "CC" else "CC ●", color = Amber, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (castReady) {
+                    AndroidView(
+                        modifier = Modifier.size(48.dp),
+                        factory = { c ->
+                            MediaRouteButton(ContextThemeWrapper(c, R.style.CastButtonTheme)).also {
+                                CastButtonFactory.setUpMediaRouteButton(c.applicationContext, it)
+                            }
+                        },
+                    )
+                }
+                if (p.sources.size > 1) {
+                    Box {
+                        TextButton(onClick = { menuOpen = true }) { Text("${quality}p ▾", color = Amber, fontWeight = FontWeight.Bold) }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            p.sources.forEach { s ->
+                                DropdownMenuItem(
+                                    text = { Text("${s.quality}p", color = if (s.quality == quality) Amber else TextC) },
+                                    onClick = { quality = s.quality; menuOpen = false },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (subsDialog) {
+        fun setOffset(v: Int) { offsetMs = v; scope.launch { Prefs.setOffset(key, v) } }
+        AlertDialog(
+            onDismissRequest = { subsDialog = false },
+            confirmButton = { TextButton(onClick = { subsDialog = false }) { Text("Done", color = Amber) } },
+            title = { Text("Subtitles") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ChoiceRow("Off", choice == SubChoice.Off) { choice = SubChoice.Off }
+                    ext.forEachIndexed { i, s -> ChoiceRow("${s.label}  ·  file", choice == SubChoice.Ext(i)) { choice = SubChoice.Ext(i) } }
+                    emb.forEachIndexed { i, t -> ChoiceRow("${t.label}  ·  in video", choice == SubChoice.Emb(i)) { choice = SubChoice.Emb(i) } }
+
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                    Text("Delay  %+.1f s".format(offsetMs / 1000.0), color = TextC, fontWeight = FontWeight.SemiBold)
+                    Text("Minus = subtitles earlier, plus = later", color = Muted, fontSize = 12.sp)
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(-500 to "-0.5", -100 to "-0.1", 100 to "+0.1", 500 to "+0.5").forEach { (d, label) ->
+                            OutlinedButton(onClick = { setOffset(offsetMs + d) }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.weight(1f)) { Text(label, fontSize = 12.sp) }
+                        }
+                    }
+                    TextButton(onClick = { setOffset(0) }) { Text("Reset delay", color = Amber) }
+                    if (choice is SubChoice.Emb && offsetMs < 0) {
+                        Text("Subtitles inside the video can only be delayed, not shown earlier. Subtitle files (.srt/.vtt) support both.", color = Muted, fontSize = 11.sp)
+                    }
+                    if (castReady) Text("Subtitles are not shown while casting.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ChoiceRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = null, colors = RadioButtonDefaults.colors(selectedColor = Amber))
+        Spacer(Modifier.width(10.dp))
+        Text(label, color = if (selected) Amber else TextC)
+    }
+}

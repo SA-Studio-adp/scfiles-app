@@ -1,0 +1,11 @@
+<resources>
+    <style name="Theme.SCFiles" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/sc_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <style name="CastButtonTheme" parent="Theme.AppCompat.NoActionBar">
+        <item name="mediaRouteButtonTint">#FFFFFF</item>
+    </style>
+    <color name="sc_bg">#0B0B12</color>
+</resources>

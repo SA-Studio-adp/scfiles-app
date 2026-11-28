@@ -1,0 +1,13 @@
+package com.scfiles.app
+
+import android.app.Application
+import com.scfiles.app.data.Prefs
+import com.scfiles.app.data.Repo
+
+class SCApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Repo.init(this)
+        Prefs.init(this)
+    }
+}
