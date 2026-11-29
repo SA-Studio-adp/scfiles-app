@@ -42,20 +42,44 @@ object Updater {
     fun versionName(ctx: Context): String =
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: ""
 
-    /** Returns the newer release, or null when up to date. Throws on network / parse errors. */
+    private var lastCheckAt = 0L
+
+    /** Human-readable reason, so a failed check says WHY instead of just "failed". */
+    private fun explain(e: Exception): String = when {
+        e is java.io.IOException && e.message?.startsWith("HTTP") != true -> "no internet connection"
+        e.message?.startsWith("HTTP 404") == true ->
+            "update file not found (HTTP 404). No release was published yet, or the GitHub repo is private. Open the link in a browser to test: $MANIFEST_URL"
+        e.message?.startsWith("HTTP") == true -> "server answered ${e.message}"
+        e is kotlinx.serialization.SerializationException -> "version.json is not valid"
+        else -> e.message ?: e.javaClass.simpleName
+    }
+
+    /** Returns the newer release, or null when up to date. Throws an Exception with a readable message on failure. */
     suspend fun check(ctx: Context, manual: Boolean = false): UpdateInfo? {
-        val raw = withContext(Dispatchers.IO) {
-            val req = Request.Builder().url(MANIFEST_URL).header("Cache-Control", "no-cache").build()
-            Api.client.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) error("HTTP ${r.code}")
-                r.body?.string().orEmpty()
+        lastCheckAt = System.currentTimeMillis()
+        try {
+            val raw = withContext(Dispatchers.IO) {
+                val req = Request.Builder().url(MANIFEST_URL).header("Cache-Control", "no-cache").build()
+                Api.client.newCall(req).execute().use { r ->
+                    if (!r.isSuccessful) error("HTTP ${r.code}")
+                    r.body?.string().orEmpty()
+                }
             }
+            val info = Api.json.decodeFromString<UpdateInfo>(raw)
+            val newer = info.versionCode > currentVersionCode(ctx)
+            available.value = if (newer) info else null
+            if (manual) nonce.value++
+            return if (newer) info else null
+        } catch (e: Exception) {
+            lastCheckAt = 0L                       // let the next start / resume try again
+            throw Exception(explain(e), e)
         }
-        val info = Api.json.decodeFromString<UpdateInfo>(raw)
-        val newer = info.versionCode > currentVersionCode(ctx)
-        available.value = if (newer) info else null
-        if (manual) nonce.value++
-        return if (newer) info else null
+    }
+
+    /** Used on every start and every return to the app: at most one check per [gapMs] unless the last one failed. */
+    suspend fun checkIfDue(ctx: Context, gapMs: Long = 30 * 60_000L): UpdateInfo? {
+        if (System.currentTimeMillis() - lastCheckAt < gapMs) return available.value
+        return check(ctx)
     }
 
     suspend fun download(ctx: Context, info: UpdateInfo, onProgress: (Float) -> Unit): File = withContext(Dispatchers.IO) {

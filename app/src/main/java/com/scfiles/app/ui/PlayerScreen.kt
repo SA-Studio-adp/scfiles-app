@@ -98,7 +98,18 @@ private fun resolve(cat: Catalog, id: String, season: Int, episode: Int): Playab
 private val langNames = mapOf("en" to "English", "ta" to "Tamil", "hi" to "Hindi", "te" to "Telugu", "ml" to "Malayalam", "kn" to "Kannada")
 
 private class ExtSub(val lang: String, val label: String, val cues: List<SubCue>)
-private class EmbTrack(val group: Tracks.Group, val index: Int, val label: String)
+private class EmbTrack(val group: Tracks.Group, val index: Int, val label: String, val lang: String?) {
+    val isEnglish get() = lang?.startsWith("en", ignoreCase = true) == true || label.contains("english", ignoreCase = true)
+}
+
+/** Subtitles are ON by default: English first (file, then in-video), otherwise the first track there is. */
+private fun defaultChoice(ext: List<ExtSub>, emb: List<EmbTrack>): SubChoice? {
+    ext.indexOfFirst { it.lang == "en" }.takeIf { it >= 0 }?.let { return SubChoice.Ext(it) }
+    emb.indexOfFirst { it.isEnglish }.takeIf { it >= 0 }?.let { return SubChoice.Emb(it) }
+    if (ext.isNotEmpty()) return SubChoice.Ext(0)
+    if (emb.isNotEmpty()) return SubChoice.Emb(0)
+    return null
+}
 
 private sealed interface SubChoice {
     data object Off : SubChoice
@@ -141,7 +152,6 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
     var controlsVisible by remember { mutableStateOf(true) }
     var menuOpen by remember { mutableStateOf(false) }
     var subsDialog by remember { mutableStateOf(false) }
-    var infoDialog by remember { mutableStateOf(false) }
 
     /* ───── landscape + immersive while playing ───── */
     DisposableEffect(Unit) {
@@ -226,6 +236,7 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
     var choice by remember(key) { mutableStateOf<SubChoice>(SubChoice.Off) }
     var offsetMs by remember(key) { mutableIntStateOf(0) }        // > 0: subtitles appear later
     var cueText by remember { mutableStateOf("") }
+    var userChose by remember(key) { mutableStateOf(false) }        // once you pick something yourself, the default stops interfering
     val choiceNow by rememberUpdatedState(choice)
     val offsetNow by rememberUpdatedState(offsetMs)
 
@@ -235,7 +246,13 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
             async { runCatching { ExtSub(lang, langNames[lang] ?: lang.uppercase(), SubParser.parse(Api.get(url))) }.getOrNull() }
         }.awaitAll().filterNotNull().filter { it.cues.isNotEmpty() }
         ext = loaded
-        if (choice == SubChoice.Off) loaded.indexOfFirst { it.lang == "en" }.takeIf { it >= 0 }?.let { choice = SubChoice.Ext(it) }
+    }
+
+    /* default: subtitles on as soon as any track is known (re-evaluated when in-video tracks show up) */
+    LaunchedEffect(ext, emb) {
+        if (userChose) return@LaunchedEffect
+        val best = defaultChoice(ext, emb) ?: return@LaunchedEffect
+        if (best != choice) choice = best
     }
 
     /* the built-in text pipeline is only on while an embedded track is chosen */
@@ -276,7 +293,7 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
             }
             override fun onTracksChanged(tracks: Tracks) {
                 emb = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g ->
-                    (0 until g.length).filter { g.isTrackSupported(it) }.map { EmbTrack(g, it, trackLabel(g.getTrackFormat(it))) }
+                    (0 until g.length).filter { g.isTrackSupported(it) }.map { EmbTrack(g, it, trackLabel(g.getTrackFormat(it)), g.getTrackFormat(it).language) }
                 }
             }
             override fun onCues(cueGroup: CueGroup) {
@@ -362,7 +379,6 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White) }
                 Text(p.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
 
-                TextButton(onClick = { infoDialog = true }) { Text("Info", color = Amber, fontWeight = FontWeight.Bold) }
                 if (ext.isNotEmpty() || emb.isNotEmpty()) {
                     TextButton(onClick = { subsDialog = true }) {
                         Text(if (choice == SubChoice.Off) "CC" else "CC ●", color = Amber, fontWeight = FontWeight.Bold)
@@ -395,32 +411,6 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
         }
     }
 
-    if (infoDialog) {
-        val tmdb = p.tmdbId
-        val meta by produceState<TmdbTitle?>(null, tmdb) { value = tmdb?.let { if (p.isSeries) Repo.seriesMeta(it) else Repo.movieMeta(it) } }
-        val credits by produceState<TmdbCredits?>(null, tmdb) { value = tmdb?.let { Repo.credits(it, p.isSeries) } }
-        val epMeta by produceState<TmdbEpisode?>(null, tmdb, season, episode) {
-            value = if (p.isSeries && tmdb != null) Repo.seasonMeta(tmdb, season)?.episodes?.firstOrNull { it.episode_number == episode } else null
-        }
-        AlertDialog(
-            onDismissRequest = { infoDialog = false },
-            confirmButton = { TextButton(onClick = { infoDialog = false }) { Text("Close", color = Amber) } },
-            title = { Text(meta?.displayTitle?.takeIf { it.isNotBlank() } ?: p.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (p.isSeries) {
-                        Text("Season $season · Episode $episode" + (epMeta?.name?.takeIf { it.isNotBlank() }?.let { "  ·  $it" } ?: ""), color = Amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    val overview = (if (p.isSeries) epMeta?.overview?.takeIf { it.isNotBlank() } else null) ?: meta?.overview
-                    if (!overview.isNullOrBlank()) {
-                        Text(overview, color = TextC.copy(alpha = 0.85f), fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 8.dp))
-                    }
-                    CastCrewSections(credits, horizontalPadding = 0)
-                }
-            },
-        )
-    }
-
     if (subsDialog) {
         fun setOffset(v: Int) { offsetMs = v; scope.launch { Prefs.setOffset(key, v) } }
         AlertDialog(
@@ -429,9 +419,9 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
             title = { Text("Subtitles") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    ChoiceRow("Off", choice == SubChoice.Off) { choice = SubChoice.Off }
-                    ext.forEachIndexed { i, s -> ChoiceRow("${s.label}  ·  file", choice == SubChoice.Ext(i)) { choice = SubChoice.Ext(i) } }
-                    emb.forEachIndexed { i, t -> ChoiceRow("${t.label}  ·  in video", choice == SubChoice.Emb(i)) { choice = SubChoice.Emb(i) } }
+                    ChoiceRow("Off", choice == SubChoice.Off) { userChose = true; choice = SubChoice.Off }
+                    ext.forEachIndexed { i, s -> ChoiceRow("${s.label}  ·  file", choice == SubChoice.Ext(i)) { userChose = true; choice = SubChoice.Ext(i) } }
+                    emb.forEachIndexed { i, t -> ChoiceRow("${t.label}  ·  in video", choice == SubChoice.Emb(i)) { userChose = true; choice = SubChoice.Emb(i) } }
 
                     HorizontalDivider(Modifier.padding(vertical = 12.dp))
                     Text("Delay  %+.1f s".format(offsetMs / 1000.0), color = TextC, fontWeight = FontWeight.SemiBold)

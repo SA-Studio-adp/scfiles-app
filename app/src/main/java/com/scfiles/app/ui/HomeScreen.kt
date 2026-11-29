@@ -114,7 +114,7 @@ fun HomeScreen(
                                 scope.launch {
                                     runCatching { Updater.check(ctx, manual = true) }.fold(
                                         { if (it == null) Toast.makeText(ctx, "You're up to date", Toast.LENGTH_SHORT).show() },
-                                        { Toast.makeText(ctx, "Couldn't check for updates", Toast.LENGTH_SHORT).show() },
+                                        { Toast.makeText(ctx, "Couldn't check for updates: ${it.message}", Toast.LENGTH_LONG).show() },
                                     )
                                 }
                             }.padding(vertical = 28.dp),

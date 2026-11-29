@@ -12,11 +12,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scfiles.app.data.Updater
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Checks for a newer release on launch and shows the update dialog. */
+/** Checks for a newer release on every start and shows the update dialog (download + install). */
 @Composable
 fun UpdateGate() {
     val ctx = LocalContext.current
@@ -27,7 +30,15 @@ fun UpdateGate() {
     var progress by remember { mutableStateOf<Float?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) { runCatching { Updater.check(ctx) } }
+    /* every time the app starts (and when you come back to it later) ask for a newer release; retry while the network wakes up */
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        scope.launch {
+            repeat(3) {
+                if (runCatching { Updater.checkIfDue(ctx) }.isSuccess) return@launch
+                delay(5_000)
+            }
+        }
+    }
 
     val i = info
     if (i != null && !dismissed) {

@@ -64,8 +64,14 @@ Rules that make this work:
   because phones refuse an update signed with a different key.
 - The first build that contains the updater must be installed by hand once (uninstall an older, differently-signed copy first).
 - Each user must allow "Install unknown apps" for SC Files once; the app opens that screen for them.
-- The repo must be **public** (the app downloads from `…/releases/latest/download/`). Private repo? Host `version.json` and the APK on your site
-  and change `MANIFEST_URL` in `data/Updater.kt`. If your repo is not `SA-Studio-adp/scfiles-app`, change it there too.
+- The app downloads from `https://github.com/<owner>/<repo>/releases/latest/download/version.json` (`MANIFEST_URL` in `data/Updater.kt`),
+  so that place must be readable **without a login**. The workflow tests this after publishing and fails with a clear message if it is not.
+  - Public repo: nothing to do.
+  - Private repo: create an empty **public** repo with a README (e.g. `scfiles-releases`), then in the source repo add the variable
+    `RELEASES_REPO` = `owner/scfiles-releases` (Settings → Secrets and variables → Actions → Variables) and the secret `RELEASES_TOKEN`
+    (a fine-grained personal access token with *Contents: Read and write* on that repo). Finally change `MANIFEST_URL` to that repo.
+- The app checks every time it starts (and when you return to it after 30+ minutes). *Check for updates* at the bottom of Home checks now
+  and tells you the reason if it fails.
 - To force everyone to update, edit `force` / `minVersionCode` in `version.json` on the release.
 
 ## Install / distribute
