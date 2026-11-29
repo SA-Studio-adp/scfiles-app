@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.scfiles.app.ui.AppNav
+import com.scfiles.app.ui.Pip
 import com.scfiles.app.ui.SCTheme
 
 class MainActivity : AppCompatActivity() {
@@ -25,5 +26,17 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         link = intent.data                                       // app already running, new link tapped
+    }
+
+    /** Home button while a video is playing: keep watching in a small window. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Pip.canEnter) Pip.enter(this)
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode)
+        Pip.inPip.value = isInPictureInPictureMode
     }
 }

@@ -8,12 +8,17 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,16 +44,23 @@ fun HomeScreen(
     onSearch: () -> Unit,
     onLibrary: (String) -> Unit,
     onResume: (Progress) -> Unit,
+    onDownloads: () -> Unit,
+    onSettings: () -> Unit,
+    onReport: () -> Unit,
 ) {
     val catalog by Repo.catalog.collectAsStateWithLifecycle()
     val error by Repo.error.collectAsStateWithLifecycle()
     val progress by Prefs.progress.collectAsStateWithLifecycle(initialValue = emptyList())
+    val watched by Prefs.watched.collectAsStateWithLifecycle(initialValue = emptySet())
+    var menuKey by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     Column(Modifier.fillMaxSize().background(Bg).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("SC FILES", color = Amber, fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp, modifier = Modifier.weight(1f))
             IconButton(onClick = onSearch) { Icon(Icons.Default.Search, contentDescription = "Search", tint = TextC) }
+            IconButton(onClick = onDownloads) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Downloads", tint = TextC) }
+            IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextC) }
         }
 
         val cat = catalog
@@ -66,11 +78,24 @@ fun HomeScreen(
                         item {
                             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(resume, key = { it.second.key }) { (e, p) ->
-                                    PosterCard(
-                                        e, Modifier.width(120.dp),
-                                        progress = if (p.durMs > 0) p.posMs.toFloat() / p.durMs else null,
-                                        subtitle = if (p.season > 0) "S${p.season} · E${p.episode}" else null,
-                                    ) { onResume(p) }
+                                    Box {
+                                        PosterCard(
+                                            e, Modifier.width(120.dp),
+                                            progress = if (p.durMs > 0) p.posMs.toFloat() / p.durMs else null,
+                                            subtitle = if (p.season > 0) "S${p.season} · E${p.episode}" else null,
+                                            onLongClick = { menuKey = p.key },
+                                        ) { onResume(p) }
+                                        DropdownMenu(expanded = menuKey == p.key, onDismissRequest = { menuKey = null }) {
+                                            DropdownMenuItem(
+                                                text = { Text("Remove from list") },
+                                                onClick = { menuKey = null; scope.launch { Prefs.removeProgress(p.key) } },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Mark as watched") },
+                                                onClick = { menuKey = null; scope.launch { Prefs.markWatched(p.key) } },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -80,7 +105,7 @@ fun HomeScreen(
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             items(cat.movies.take(40), key = { it.id }) { m ->
                                 val e = Entry(m.id, m.tmdbId, false, m.extras)
-                                PosterCard(e, Modifier.width(120.dp)) { onOpen(e) }
+                                PosterCard(e, Modifier.width(120.dp), watched = m.id in watched) { onOpen(e) }
                             }
                         }
                     }
@@ -127,6 +152,7 @@ fun HomeScreen(
                 Text("The server may be waking up. Try again in a moment.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
                 Text(error.orEmpty(), color = Muted.copy(alpha = 0.7f), fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp, bottom = 16.dp))
                 Button(onClick = { scope.launch { Repo.load() } }, colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black)) { Text("Retry") }
+                TextButton(onClick = onReport) { Text("Report a problem", color = Muted) }
             }
             else -> LoadingHint("Waking up the server…\nThe free server can take up to a minute on first open.")
         }

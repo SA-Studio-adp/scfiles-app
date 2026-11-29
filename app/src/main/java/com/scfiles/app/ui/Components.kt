@@ -2,7 +2,9 @@ package com.scfiles.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -65,17 +67,22 @@ fun SectionTitle(text: String, action: String? = null, onAction: () -> Unit = {}
 }
 
 /** Poster + title. TMDB metadata is fetched lazily (cached on disk), so only visible cards cost a request. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PosterCard(e: Entry, modifier: Modifier = Modifier, progress: Float? = null, subtitle: String? = null, onClick: () -> Unit) {
+fun PosterCard(
+    e: Entry, modifier: Modifier = Modifier, progress: Float? = null, subtitle: String? = null,
+    watched: Boolean = false, onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
+) {
     val meta by produceState<TmdbTitle?>(null, e.id, e.tmdbId) {
         value = e.tmdbId?.let { if (e.series) Repo.seriesMeta(it) else Repo.movieMeta(it) }
     }
-    Column(modifier.clickable(onClick = onClick)) {
+    Column(modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(Surface2)) {
             tmdbImage(meta?.poster_path)?.let {
                 AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
             if (e.series) Tag("SERIES", Modifier.align(Alignment.TopStart).padding(6.dp))
+            if (watched) Tag("✓", Modifier.align(Alignment.TopEnd).padding(6.dp))
             if (progress != null) {
                 LinearProgressIndicator(
                     progress = { progress.coerceIn(0f, 1f) }, color = Amber, trackColor = Color(0x66000000),

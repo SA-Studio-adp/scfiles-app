@@ -93,6 +93,7 @@ object Repo {
             if (prev == null) {
                 val notes = listOfNotNull(m.note, s.note, c.note)
                 _error.value = if (notes.isEmpty()) "The server returned no titles." else notes.joinToString("\n")
+                AppLog.add("catalog", _error.value ?: "load failed")
             }
             return prev != null
         }
@@ -138,4 +139,15 @@ object Repo {
     suspend fun credits(id: Long, series: Boolean): TmdbCredits? =
         tmdbRaw("/${if (series) "tv" else "movie"}/$id/credits?language=en-US")
             ?.let { runCatching { Api.json.decodeFromString<TmdbCredits>(it) }.getOrNull() }
+
+    /** TMDB posters/metadata + downloaded update files (the catalog itself is kept: it makes the app open offline). */
+    fun cacheBytes(ctx: Context): Long =
+        File(dir, "tmdb").walkTopDown().filter { it.isFile }.sumOf { it.length() } +
+            File(ctx.cacheDir, "updates").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    fun clearCache(ctx: Context) {
+        tmdbMem.clear()
+        File(dir, "tmdb").listFiles()?.forEach { it.delete() }
+        File(ctx.cacheDir, "updates").deleteRecursively()
+    }
 }

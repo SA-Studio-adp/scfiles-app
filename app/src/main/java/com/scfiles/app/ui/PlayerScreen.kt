@@ -4,10 +4,18 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.ContextThemeWrapper
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
+import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -37,6 +45,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.cast.CastPlayer
 import androidx.media3.cast.SessionAvailabilityListener
@@ -44,9 +54,11 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -67,6 +79,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private fun Context.findActivity(): Activity? {
     var c = this
@@ -95,6 +109,12 @@ private fun resolve(cat: Catalog, id: String, season: Int, episode: Int): Playab
     return Playable(prettyTitle(id), m.sources, m.subtitles.orEmpty().filterValues { it.isNotBlank() }, null, m.tmdbId, false)
 }
 
+/** cap 0 = best available; otherwise the best quality up to [cap] p (or the lowest one when everything is above it). */
+private fun pickQuality(sources: List<Source>, cap: Int): Int {
+    if (cap <= 0) return sources.first().quality
+    return sources.firstOrNull { it.quality <= cap }?.quality ?: sources.last().quality
+}
+
 private val langNames = mapOf("en" to "English", "ta" to "Tamil", "hi" to "Hindi", "te" to "Telugu", "ml" to "Malayalam", "kn" to "Kannada")
 
 private class ExtSub(val lang: String, val label: String, val cues: List<SubCue>)
@@ -119,6 +139,20 @@ private sealed interface SubChoice {
 
 private fun trackLabel(f: Format): String =
     f.label?.takeIf { it.isNotBlank() } ?: f.language?.let { langNames[it.take(2)] ?: it.uppercase() } ?: "Track"
+
+/* ───── touch gestures: double-tap seek, swipe brightness / volume, hold for 2x ───── */
+private class GestureState { var mode = 0; var level = 0f; var fast = false }   // mode: 0 undecided, -1 ignore, 1 brightness, 2 volume
+private class Hud(val text: String, val sticky: Boolean = false)
+
+private fun currentBrightness(act: Activity?): Float {
+    val b = act?.window?.attributes?.screenBrightness ?: -1f
+    if (b >= 0f) return b
+    return runCatching { Settings.System.getInt(act!!.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f }.getOrDefault(0.5f)
+}
+
+private fun setBrightness(act: Activity?, v: Float) {
+    act?.window?.let { w -> val lp = w.attributes; lp.screenBrightness = v.coerceIn(0.02f, 1f); w.attributes = lp }
+}
 
 @Composable
 fun PlayerScreen(id: String, season: Int, episode: Int, onBack: () -> Unit, onNext: (Int, Int) -> Unit) {
@@ -147,11 +181,19 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
     val scope = rememberCoroutineScope()
     val key = if (season > 0) "$id:s$season:e$episode" else id
 
-    var quality by remember(key) { mutableIntStateOf(p.sources.first().quality) }
+    val settings by Prefs.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val settingsNow by rememberUpdatedState(settings)
+    val inPip by Pip.inPip
+
+    var quality by remember(key) { mutableIntStateOf(-1) }          // -1 until the saved preference is known
     val qualityNow by rememberUpdatedState(quality)
+    var offline by remember(key) { mutableStateOf<DlReady?>(null) }  // a finished download of this title
+    var offlineChecked by remember(key) { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var menuOpen by remember { mutableStateOf(false) }
     var subsDialog by remember { mutableStateOf(false) }
+    var hud by remember { mutableStateOf<Hud?>(null) }
+    var upNext by remember(key) { mutableStateOf<Int?>(null) }       // seconds left before the next episode starts
 
     /* ───── landscape + immersive while playing ───── */
     DisposableEffect(Unit) {
@@ -163,6 +205,8 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
         onDispose {
             act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             ctrl?.show(WindowInsetsCompat.Type.systemBars())
+            act?.window?.let { w -> val lp = w.attributes; lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE; w.attributes = lp }
+            Pip.canEnter = false
         }
     }
 
@@ -187,10 +231,13 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
 
     suspend fun loadInto(target: Player, pos: Long, play: Boolean) {
         val src = p.sources.firstOrNull { it.quality == qualityNow } ?: p.sources.first()
-        val item = if (target is CastPlayer) {
-            MediaItem.Builder().setUri(src.url).setMimeType(Api.mimeOf(src.url))
+        val local = offline
+        val item = when {
+            target is CastPlayer -> MediaItem.Builder().setUri(src.url).setMimeType(Api.mimeOf(src.url))
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(p.title).build()).build()
-        } else MediaItem.fromUri(src.url)
+            local != null -> MediaItem.fromUri(Uri.fromFile(local.file))      // offline copy: no network needed
+            else -> MediaItem.fromUri(src.url)
+        }
         target.setMediaItem(item, pos)
         target.prepare()
         target.playWhenReady = play
@@ -201,11 +248,21 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
         val play = from.playWhenReady
         from.pause(); from.stop()
         active.value = to
+        Pip.canEnter = false
         scope.launch { loadInto(to, pos, play) }
+    }
+
+    /* what to play: the offline copy if there is one, otherwise the quality you chose in Settings (Wi-Fi vs mobile data) */
+    LaunchedEffect(key) {
+        offline = Downloads.ready(ctx, key)
+        val s = Prefs.settingsNow()
+        quality = pickQuality(p.sources, if (Net.isWifi(ctx)) s.qualityWifi else s.qualityData)
+        offlineChecked = true
     }
 
     /* first load resumes the saved position; quality switches keep the current one (also while casting) */
     LaunchedEffect(quality) {
+        if (quality < 0) return@LaunchedEffect
         val t = active.value
         val pos = if (!started) (Prefs.get(key)?.posMs ?: 0L) else t.currentPosition
         val play = if (!started) true else t.playWhenReady
@@ -241,16 +298,24 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
     val offsetNow by rememberUpdatedState(offsetMs)
 
     LaunchedEffect(key) { offsetMs = Prefs.getOffset(key) }
-    LaunchedEffect(key) {
-        val loaded = p.subs.entries.map { (lang, url) ->
-            async { runCatching { ExtSub(lang, langNames[lang] ?: lang.uppercase(), SubParser.parse(Api.get(url))) }.getOrNull() }
-        }.awaitAll().filterNotNull().filter { it.cues.isNotEmpty() }
-        ext = loaded
+    LaunchedEffect(offlineChecked) {
+        if (!offlineChecked) return@LaunchedEffect
+        val local = offline
+        val loaded = if (local != null && local.subs.isNotEmpty()) {
+            local.subs.entries.mapNotNull { (lang, f) ->
+                runCatching { ExtSub(lang, langNames[lang] ?: lang.uppercase(), SubParser.parse(f.readText())) }.getOrNull()
+            }
+        } else {
+            p.subs.entries.map { (lang, url) ->
+                async { runCatching { ExtSub(lang, langNames[lang] ?: lang.uppercase(), SubParser.parse(Api.get(url))) }.getOrNull() }
+            }.awaitAll().filterNotNull()
+        }
+        ext = loaded.filter { it.cues.isNotEmpty() }
     }
 
     /* default: subtitles on as soon as any track is known (re-evaluated when in-video tracks show up) */
-    LaunchedEffect(ext, emb) {
-        if (userChose) return@LaunchedEffect
+    LaunchedEffect(ext, emb, settings.subsDefault) {
+        if (userChose || !settings.subsDefault) return@LaunchedEffect
         val best = defaultChoice(ext, emb) ?: return@LaunchedEffect
         if (best != choice) choice = best
     }
@@ -280,7 +345,7 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
         }
     }
 
-    /* progress, auto-next, embedded cues, track list */
+    /* progress, up-next, picture-in-picture state, embedded cues, track list, errors */
     DisposableEffect(exo, castPlayer) {
         val handler = Handler(Looper.getMainLooper())
         val l = object : Player.Listener {
@@ -288,8 +353,16 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
                 if (state == Player.STATE_ENDED) {
                     val d = active.value.duration.takeIf { it != C.TIME_UNSET } ?: 0L
                     CoroutineScope(Dispatchers.IO).launch { Prefs.save(Progress(key, id, season, episode, d, d)) }
-                    p.next?.let { onNext(it.first, it.second) }
+                    if (p.next != null && settingsNow.autoNext) upNext = 5      // "Up next" countdown, cancellable
                 }
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                Pip.canEnter = isPlaying && active.value === exo
+            }
+            override fun onVideoSizeChanged(videoSize: VideoSize) { Pip.setAspect(videoSize.width, videoSize.height) }
+            override fun onPlayerError(error: PlaybackException) {
+                AppLog.e("player", "${error.errorCodeName} key=$key quality=$qualityNow offline=${offline != null}", error)
+                Toast.makeText(ctx, "Playback problem: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
             }
             override fun onTracksChanged(tracks: Tracks) {
                 emb = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g ->
@@ -334,12 +407,91 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
         }
     }
 
+    /* leaving the app (or closing the picture-in-picture window) stops the video; casting keeps going */
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (active.value === exo) exo.pause() }
+
+    /* "Up next" countdown */
+    LaunchedEffect(upNext != null) {
+        if (upNext == null) return@LaunchedEffect
+        while (true) {
+            val n = upNext ?: break
+            if (n <= 0) { upNext = null; p.next?.let { onNext(it.first, it.second) }; break }
+            delay(1_000)
+            if (upNext != null) upNext = n - 1
+        }
+    }
+
+    /* gesture feedback fades by itself (the 2x speed badge stays while you hold) */
+    LaunchedEffect(hud) {
+        val h = hud ?: return@LaunchedEffect
+        if (h.sticky) return@LaunchedEffect
+        delay(850)
+        if (hud === h) hud = null
+    }
+
     /* ───── UI ───── */
     Box(Modifier.fillMaxSize()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { c ->
-                PlayerView(c).apply {
+                val pv = PlayerView(c)
+                val gs = GestureState()
+                val act = c.findActivity()
+                val audio = c.getSystemService(AudioManager::class.java)!!
+                val detector = GestureDetector(c, object : GestureDetector.SimpleOnGestureListener() {
+                    override fun onDoubleTap(e: MotionEvent): Boolean {
+                        if (e.y > pv.height * 0.8f) return false                  // the seek bar zone belongs to the controls
+                        val pl = active.value
+                        val forward = e.x > pv.width / 2f
+                        val dur = pl.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
+                        pl.seekTo((pl.currentPosition + if (forward) 10_000 else -10_000).coerceIn(0L, dur))
+                        hud = Hud(if (forward) "+10 s  ▶▶" else "◀◀  −10 s")
+                        return true
+                    }
+
+                    override fun onLongPress(e: MotionEvent) {
+                        if (active.value !== exo || e.y > pv.height * 0.8f) return
+                        gs.fast = true
+                        exo.setPlaybackSpeed(2f)
+                        hud = Hud("2× speed", sticky = true)
+                    }
+
+                    override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+                        val start = e1 ?: return false
+                        if (gs.mode == 0) {
+                            if (start.y > pv.height * 0.8f || start.y < pv.height * 0.1f) { gs.mode = -1; return false }
+                            val vertical = abs(e2.y - start.y) > 24 && abs(e2.y - start.y) > abs(e2.x - start.x) * 1.4f
+                            if (!vertical) return false
+                            if (start.x < pv.width / 2f) { gs.mode = 1; gs.level = currentBrightness(act) }
+                            else {
+                                gs.mode = 2
+                                val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                gs.level = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
+                            }
+                        }
+                        if (gs.mode <= 0) return false
+                        gs.level = (gs.level + dy / pv.height * 1.3f).coerceIn(0f, 1f)      // dy > 0 when moving up
+                        if (gs.mode == 1) {
+                            setBrightness(act, gs.level)
+                            hud = Hud("Brightness  ${(gs.level * 100).roundToInt()}%")
+                        } else {
+                            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            audio.setStreamVolume(AudioManager.STREAM_MUSIC, (gs.level * max).roundToInt(), 0)
+                            hud = Hud("Volume  ${(gs.level * 100).roundToInt()}%")
+                        }
+                        return true
+                    }
+                })
+                // returns false: PlayerView still handles taps (show / hide controls) and its own buttons
+                pv.setOnTouchListener { _, ev ->
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) gs.mode = 0
+                    detector.onTouchEvent(ev)
+                    if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        if (gs.fast) { gs.fast = false; exo.setPlaybackSpeed(1f); hud = null }
+                    }
+                    false
+                }
+                pv.apply {
                     player = exo
                     useController = true
                     keepScreenOn = true
@@ -355,22 +507,52 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
                     })
                 }
             },
-            update = { it.player = active.value },
+            update = { it.player = active.value; it.useController = !inPip },
         )
 
         if (cueText.isNotBlank() && active.value === exo) {
+            val subSp = when (settings.subtitleSize) { 0 -> 15; 2 -> 22; else -> 18 }
             Text(
                 cueText,
-                color = Color.White, fontSize = 18.sp, textAlign = TextAlign.Center, lineHeight = 24.sp, fontWeight = FontWeight.Medium,
+                color = Color.White, fontSize = subSp.sp, textAlign = TextAlign.Center, lineHeight = (subSp + 6).sp, fontWeight = FontWeight.Medium,
                 style = TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 4f)),
                 modifier = Modifier.align(Alignment.BottomCenter)
-                    .padding(bottom = if (controlsVisible) 92.dp else 28.dp, start = 48.dp, end = 48.dp)
+                    .padding(bottom = if (inPip) 8.dp else if (controlsVisible) 92.dp else 28.dp, start = if (inPip) 8.dp else 48.dp, end = if (inPip) 8.dp else 48.dp)
                     .background(Color(0x66000000), RoundedCornerShape(6.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
 
-        AnimatedVisibility(visible = controlsVisible, modifier = Modifier.align(Alignment.TopStart)) {
+        hud?.let { h ->
+            if (!inPip) Text(
+                h.text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 72.dp)
+                    .background(Color(0xB3000000), RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+
+        val nx = p.next
+        val left = upNext
+        if (left != null && nx != null && !inPip) {
+            Row(
+                Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 96.dp)
+                    .background(Color(0xE6141414), RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("Up next · S${nx.first} E${nx.second}", color = TextC, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text("Playing in ${left}s", color = Muted, fontSize = 12.sp)
+                }
+                Spacer(Modifier.width(14.dp))
+                TextButton(onClick = { upNext = null }) { Text("Cancel", color = Muted) }
+                Button(
+                    onClick = { upNext = null; onNext(nx.first, nx.second) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black),
+                ) { Text("Play now", fontWeight = FontWeight.Bold) }
+            }
+        }
+
+        AnimatedVisibility(visible = controlsVisible && !inPip, modifier = Modifier.align(Alignment.TopStart)) {
             Row(
                 Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
                     .statusBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp),
@@ -384,6 +566,9 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
                         Text(if (choice == SubChoice.Off) "CC" else "CC ●", color = Amber, fontWeight = FontWeight.Bold)
                     }
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && active.value === exo) {
+                    TextButton(onClick = { ctx.findActivity()?.let { Pip.enter(it) } }) { Text("PiP", color = Amber, fontWeight = FontWeight.Bold) }
+                }
                 if (castReady) {
                     AndroidView(
                         modifier = Modifier.size(48.dp),
@@ -394,7 +579,9 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
                         },
                     )
                 }
-                if (p.sources.size > 1) {
+                if (offline != null) {
+                    Text("Offline", color = Amber, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp))
+                } else if (p.sources.size > 1 && quality > 0) {
                     Box {
                         TextButton(onClick = { menuOpen = true }) { Text("${quality}p ▾", color = Amber, fontWeight = FontWeight.Bold) }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {

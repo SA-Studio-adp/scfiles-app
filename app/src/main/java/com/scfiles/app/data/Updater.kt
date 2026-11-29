@@ -43,6 +43,7 @@ object Updater {
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: ""
 
     private var lastCheckAt = 0L
+    @Volatile var lastStatus: String = "not checked yet"
 
     /** Human-readable reason, so a failed check says WHY instead of just "failed". */
     private fun explain(e: Exception): String = when {
@@ -68,10 +69,13 @@ object Updater {
             val info = Api.json.decodeFromString<UpdateInfo>(raw)
             val newer = info.versionCode > currentVersionCode(ctx)
             available.value = if (newer) info else null
+            lastStatus = if (newer) "update ${info.versionName} available" else "up to date"
             if (manual) nonce.value++
             return if (newer) info else null
         } catch (e: Exception) {
             lastCheckAt = 0L                       // let the next start / resume try again
+            lastStatus = "failed: ${explain(e)}"
+            AppLog.e("update", "check failed: ${explain(e)}")
             throw Exception(explain(e), e)
         }
     }

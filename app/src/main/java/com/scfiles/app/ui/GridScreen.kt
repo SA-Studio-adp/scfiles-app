@@ -83,7 +83,9 @@ fun GridScreen(
     else emptyList()
 
     /* ───── theme music (collection "bg-music"): starts when you enter, loops, Theme/Pause button ───── */
-    val musicUrl = collection?.bgMusic?.takeIf { it.isNotBlank() }
+    val appSettings by Prefs.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val watchedSet by Prefs.watched.collectAsStateWithLifecycle(initialValue = emptySet())
+    val musicUrl = collection?.bgMusic?.takeIf { it.isNotBlank() && appSettings.themeMusic }
     var entered by rememberSaveable(kind) { mutableStateOf(false) }     // the "Enter Collection" splash
     var musicOn by rememberSaveable(kind) { mutableStateOf(true) }
     val music = remember(musicUrl) {
@@ -155,7 +157,7 @@ fun GridScreen(
                         }
                     }
                     items(shown, key = { "${it.series}:${it.id}" }) { e ->
-                        PosterCard(e) { onOpen(e) }
+                        PosterCard(e, watched = !e.series && e.id in watchedSet) { onOpen(e) }
                     }
                 }
             }

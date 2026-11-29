@@ -12,6 +12,12 @@ stream bot's `/dl/` links.
 | Collections | Like the website: an "Enter Collection" screen starts the looping theme music (`bg-music`), with a Theme/Pause button |
 | Player | Media3 ExoPlayer: landscape immersive, seek/speed, **audio-track switching**, **Info** button (overview + cast & crew of the movie / episode), subtitle menu (CC) with **delay ±0.1/0.5 s** (remembered per title), quality switch that keeps your position, resume, auto-next episode, **Chromecast** |
 | Share | Share button on every movie, series, episode and collection |
+| Player gestures | Double-tap left/right = ∓10 s, swipe the left half for brightness, the right half for volume, hold anywhere = 2× speed |
+| Picture-in-picture | Press Home while a video plays (or tap **PiP**) to keep watching in a small window |
+| Continue watching | Hold a title: *Remove from list* / *Mark as watched*. Finished titles get a ✓. Episodes show an **Up next** countdown (cancel or play now) |
+| Offline downloads | **Download** on every movie and episode (quality menu, Wi-Fi-only by default, subtitles included). Android shows the progress notification. *Downloads* screen (arrow icon on Home) plays and deletes them |
+| Settings | Quality on Wi-Fi vs mobile data, subtitle size/default, auto next episode, theme music, Wi-Fi-only downloads, clear cache, update check |
+| Report a problem | Settings → Report a problem: your description + app version, phone, network and the recent app log, sent through the share sheet |
 
 Embedded subtitles and audio tracks need **no server work and no custom demuxer**: ExoPlayer reads the
 MKV/MP4 tracks itself.

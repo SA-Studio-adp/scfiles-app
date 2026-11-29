@@ -32,8 +32,22 @@ fun AppNav(link: Uri? = null, onLinkHandled: () -> Unit = {}) {
                 onSearch = { nav.navigate("grid?kind=search") },
                 onLibrary = { kind -> nav.navigate("grid?kind=$kind") },
                 onResume = { p -> if (p.season > 0) player(p.id, p.season, p.episode) else player(p.id, 0, 0) },
+                onDownloads = { nav.navigate("downloads") },
+                onSettings = { nav.navigate("settings") },
+                onReport = { nav.navigate("report") },
             )
         }
+        composable("downloads") {
+            DownloadsScreen(onBack = { nav.popBackStack() }, onPlay = { id, s, e -> player(id, s, e) })
+        }
+        composable("settings") {
+            SettingsScreen(
+                onBack = { nav.popBackStack() },
+                onDownloads = { nav.navigate("downloads") },
+                onReport = { nav.navigate("report") },
+            )
+        }
+        composable("report") { ReportScreen(onBack = { nav.popBackStack() }) }
         composable("grid?kind={kind}", arguments = listOf(navArgument("kind") { type = NavType.StringType; defaultValue = "search" })) { b ->
             GridScreen(
                 kind = b.arguments?.getString("kind") ?: "search",

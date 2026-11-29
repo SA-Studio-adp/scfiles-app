@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.launch
 import com.scfiles.app.data.*
 
 @Composable
@@ -35,6 +36,8 @@ fun DetailScreen(id: String, initialSeason: Int = 0, onBack: () -> Unit, onPlay:
     val titleState = remember { mutableStateOf("") }
     val catalog by Repo.catalog.collectAsStateWithLifecycle()
     val progress by Prefs.progress.collectAsStateWithLifecycle(initialValue = emptyList())
+    val watched by Prefs.watched.collectAsStateWithLifecycle(initialValue = emptySet())
+    val scope = rememberCoroutineScope()
     val cat = catalog
 
     Box(Modifier.fillMaxSize().background(Bg)) {
@@ -120,6 +123,18 @@ fun DetailScreen(id: String, initialSeason: Int = 0, onBack: () -> Unit, onPlay:
                             )
                         }
 
+                        if (movie != null) {
+                            DownloadControl(
+                                key = id, id = id, season = 0, episode = 0, title = shownTitle,
+                                sources = movie.sources, subs = movie.subtitles.orEmpty().filterValues { it.isNotBlank() },
+                                compact = false, modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                            )
+                            val isWatched = id in watched
+                            TextButton(onClick = { scope.launch { if (isWatched) Prefs.unmarkWatched(id) else Prefs.markWatched(id) } }) {
+                                Text(if (isWatched) "✓ Watched  (tap to undo)" else "Mark as watched", color = Muted, fontSize = 12.sp)
+                            }
+                        }
+
                         meta?.tagline?.takeIf { it.isNotBlank() }?.let {
                             Text("“$it”", color = Muted, fontSize = 13.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, modifier = Modifier.padding(top = 16.dp))
                         }
@@ -153,7 +168,8 @@ fun DetailScreen(id: String, initialSeason: Int = 0, onBack: () -> Unit, onPlay:
                     val eps = seasons.firstOrNull { it.season_number == seasonSel }?.episodes.orEmpty().sortedBy { it.ep_number }
                     items(eps, key = { "$seasonSel:${it.ep_number}" }) { ep ->
                         val tm = seasonMeta?.episodes?.firstOrNull { it.episode_number == ep.ep_number }
-                        val p = progress.firstOrNull { it.key == "$id:s$seasonSel:e${ep.ep_number}" }
+                        val epKey = "$id:s$seasonSel:e${ep.ep_number}"
+                        val p = progress.firstOrNull { it.key == epKey }
                         Row(
                             Modifier.fillMaxWidth().clickable { onPlay(id, seasonSel, ep.ep_number) }.padding(horizontal = 16.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -168,11 +184,15 @@ fun DetailScreen(id: String, initialSeason: Int = 0, onBack: () -> Unit, onPlay:
                                 )
                             }
                             Column(Modifier.weight(1f)) {
-                                Text("E${ep.ep_number}  ${tm?.name.orEmpty()}", color = TextC, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("E${ep.ep_number}  ${tm?.name.orEmpty()}${if (epKey in watched) "  ✓" else ""}", color = TextC, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 tm?.overview?.takeIf { it.isNotBlank() }?.let {
                                     Text(it, color = Muted, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                                 }
                             }
+                            DownloadControl(
+                                key = epKey, id = id, season = seasonSel, episode = ep.ep_number,
+                                title = "$shownTitle · S$seasonSel E${ep.ep_number}", sources = ep.sources, subs = ep.subs, compact = true,
+                            )
                             IconButton(onClick = { shareLink(ctx, "$shownTitle · S$seasonSel E${ep.ep_number}", Links.episode(id, seasonSel, ep.ep_number)) }) {
                                 Icon(Icons.Default.Share, contentDescription = "Share episode", tint = Muted)
                             }
