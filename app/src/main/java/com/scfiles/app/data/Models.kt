@@ -105,6 +105,10 @@ data class TmdbEpisode(
 
 @Serializable data class TmdbSeason(val episodes: List<TmdbEpisode> = emptyList())
 
+@Serializable data class TmdbResult(val id: Long = 0)
+
+@Serializable data class TmdbResults(val results: List<TmdbResult> = emptyList())
+
 @Serializable
 data class CastMember(val id: Long = 0, val name: String = "", val character: String? = null, val profile_path: String? = null)
 

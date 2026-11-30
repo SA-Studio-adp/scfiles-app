@@ -16,6 +16,14 @@ stream bot's `/dl/` links.
 | Picture-in-picture | Press Home while a video plays (or tap **PiP**) to keep watching in a small window |
 | Continue watching | Hold a title: *Remove from list* / *Mark as watched*. Finished titles get a ✓. Episodes show an **Up next** countdown (cancel or play now) |
 | Offline downloads | **Download** on every movie and episode (quality menu, Wi-Fi-only by default, subtitles included). Android shows the progress notification. *Downloads* screen (arrow icon on Home) plays and deletes them |
+| Recommendations | **Recommended for you** on Home (from what you watched) and **More like this** on every title: TMDB recommendations, kept to titles in your catalog |
+| Slow connection | After repeated buffering the player offers *Switch to 480p?* (Settings can turn it off) |
+| Lock screen / Bluetooth | Media notification with play/pause/seek, lock-screen and headset controls; audio keeps playing when the screen turns off (setting) |
+| Skip intro / recap / credits | *Skip intro*, *Skip recap* and *Next episode* buttons from `data/skips.json` on your website (format below) |
+| Offline mode | No connection: banner on Home, the app opens on **Downloads**, and the catalog refreshes when the connection returns |
+| Instant next episode | The first MBs of the next episode are fetched shortly before the current one ends |
+| Theme | Settings → Appearance: AMOLED black and six accent colours |
+| Tablets / landscape | Larger posters and grids, readable column widths, backdrop never taller than the screen allows |
 | Settings | Quality on Wi-Fi vs mobile data, subtitle size/default, auto next episode, theme music, Wi-Fi-only downloads, clear cache, update check |
 | Report a problem | Settings → Report a problem: your description + app version, phone, network and the recent app log, sent through the share sheet |
 
@@ -89,3 +97,22 @@ Host `SCFiles.apk` on your site. Users open it and allow "Install unknown apps" 
 - The backend is on Render's free tier and can take up to ~1 minute to wake: the home screen shows a retry.
 - Subtitle delay: subtitle files (.srt/.vtt) can be moved earlier or later; tracks inside the video can only be delayed.
 - Constants worth knowing: backend URL in `data/Api.kt`; app id in `app/build.gradle.kts`.
+
+
+## skips.json (skip intro / recap / credits)
+Put it at `data/skips.json` in the website repo (already created with an example). The app downloads it from
+`https://scfiles.vercel.app/data/skips.json`, so edit, commit and deploy the site: no app update needed.
+Times are in **seconds**. Turn on *Settings → Developer → Show playback time* to read the times off the player.
+
+```json
+{
+  "series-id": {
+    "intro": [30, 95],                 // default for every episode: [start, end]
+    "recap": [0, 20],
+    "credits": 2540,                   // when the credits start
+    "episodes": { "s1e2": { "intro": [12, 80], "credits": 2490 } }   // per-episode overrides
+  },
+  "movie-id": { "intro": [45, 110], "credits": 6900 }
+}
+```
+(JSON has no comments: remove the `//` notes when you copy this.)

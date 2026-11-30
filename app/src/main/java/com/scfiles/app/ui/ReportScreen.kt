@@ -34,7 +34,8 @@ fun ReportScreen(onBack: () -> Unit) {
     val details by produceState("Collecting…") { value = withContext(Dispatchers.IO) { Diagnostics.build(ctx) } }
     val full = "SC Files problem report\n\n${note.ifBlank { "(no description)" }}\n\n--- details ---\n$details"
 
-    Column(Modifier.fillMaxSize().background(Bg).statusBarsPadding()) {
+    Box(Modifier.fillMaxSize().background(Bg).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.fillMaxHeight().widthIn(max = 640.dp)) {
         Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextC) }
             Text("Report a problem", color = TextC, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -81,5 +82,6 @@ fun ReportScreen(onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(46.dp),
             ) { Text("Copy details", color = TextC) }
         }
+    }
     }
 }

@@ -10,7 +10,15 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.scfiles.app.data.Entry
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.scfiles.app.data.Links
+import com.scfiles.app.data.Net
+import com.scfiles.app.data.Prefs
+import kotlinx.coroutines.flow.first
 import com.scfiles.app.data.Repo
 
 @Composable
@@ -68,6 +76,7 @@ fun AppNav(link: Uri? = null, onLinkHandled: () -> Unit = {}) {
                 initialSeason = b.arguments?.getInt("s") ?: 0,
                 onBack = { nav.popBackStack() },
                 onPlay = { id, s, e -> player(id, s, e) },
+                onOpenEntry = { e -> detail(e.id) },
             )
         }
         composable(
@@ -93,6 +102,17 @@ fun AppNav(link: Uri? = null, onLinkHandled: () -> Unit = {}) {
     }
 
     UpdateGate()
+
+    /* offline mode: when the connection comes back, refresh the catalog; when the app is opened offline, go straight to the downloads */
+    val online by Net.online.collectAsStateWithLifecycle()
+    var wasOnline by remember { mutableStateOf(online) }
+    LaunchedEffect(online) {
+        if (online && !wasOnline) Repo.load()
+        wasOnline = online
+    }
+    LaunchedEffect(Unit) {
+        if (link == null && !Net.online.value && Prefs.downloads.first().isNotEmpty()) nav.navigate("downloads")
+    }
 
     /* a tapped https://scfiles.vercel.app/... link */
     LaunchedEffect(link) {

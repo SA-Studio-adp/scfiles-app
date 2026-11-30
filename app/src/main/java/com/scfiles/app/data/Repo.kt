@@ -2,6 +2,7 @@ package com.scfiles.app.data
 
 import android.content.Context
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -143,11 +144,44 @@ object Repo {
     /** TMDB posters/metadata + downloaded update files (the catalog itself is kept: it makes the app open offline). */
     fun cacheBytes(ctx: Context): Long =
         File(dir, "tmdb").walkTopDown().filter { it.isFile }.sumOf { it.length() } +
-            File(ctx.cacheDir, "updates").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            File(ctx.cacheDir, "updates").walkTopDown().filter { it.isFile }.sumOf { it.length() } +
+            MediaCache.bytes(ctx)
 
     fun clearCache(ctx: Context) {
         tmdbMem.clear()
+        MediaCache.clear(ctx)
         File(dir, "tmdb").listFiles()?.forEach { it.delete() }
         File(ctx.cacheDir, "updates").deleteRecursively()
+    }
+
+    /** TMDB "recommendations" for a title (TMDB ids). */
+    suspend fun recommendationIds(tmdbId: Long, series: Boolean): List<Long> =
+        tmdbRaw("/${if (series) "tv" else "movie"}/$tmdbId/recommendations?language=en-US")
+            ?.let { runCatching { Api.json.decodeFromString<TmdbResults>(it) }.getOrNull() }
+            ?.results?.map { it.id }.orEmpty()
+
+    /**
+     * Titles from YOUR catalog that TMDB recommends for the given seed titles. The seeds are interleaved
+     * (best of each first) so one favourite does not drown out the others.
+     */
+    suspend fun recommend(cat: Catalog, seeds: List<Entry>, exclude: Set<String>, max: Int = 20): List<Entry> {
+        if (seeds.isEmpty()) return emptyList()
+        val movies = cat.movies.filter { it.tmdbId != null }.associateBy { it.tmdbId!! }
+        val series = cat.series.filter { it.tmdbId != null }.associateBy { it.tmdbId!! }
+        val lists = coroutineScope {
+            seeds.map { s -> async { s.series to (s.tmdbId?.let { recommendationIds(it, s.series) }.orEmpty()) } }.awaitAll()
+        }
+        val out = LinkedHashMap<String, Entry>()
+        val longest = lists.maxOfOrNull { it.second.size } ?: 0
+        for (rank in 0 until longest) {
+            for ((isSeries, ids) in lists) {
+                val tid = ids.getOrNull(rank) ?: continue
+                val e = if (isSeries) series[tid]?.let { Entry(it.id, it.tmdbId, true, null) }
+                        else movies[tid]?.let { Entry(it.id, it.tmdbId, false, it.extras) }
+                if (e != null && e.id !in exclude && e.id !in out) out[e.id] = e
+                if (out.size >= max) return out.values.toList()
+            }
+        }
+        return out.values.toList()
     }
 }

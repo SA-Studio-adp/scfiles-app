@@ -3,9 +3,11 @@ package com.scfiles.app.ui
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -13,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -35,7 +38,8 @@ fun SettingsScreen(onBack: () -> Unit, onDownloads: () -> Unit, onReport: () -> 
     fun update(change: (AppSettings) -> AppSettings) { scope.launch { Prefs.updateSettings(change) } }
     fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
 
-    Column(Modifier.fillMaxSize().background(Bg).statusBarsPadding()) {
+    Box(Modifier.fillMaxSize().background(Bg).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.fillMaxHeight().widthIn(max = 640.dp)) {
         Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextC) }
             Text("Settings", color = TextC, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -47,20 +51,40 @@ fun SettingsScreen(onBack: () -> Unit, onDownloads: () -> Unit, onReport: () -> 
             SettingsChoice("Video quality on mobile data", qualityOptions, s.qualityData) { v -> update { it.copy(qualityData = v) } }
             SettingsChoice("Subtitle size", sizeOptions, s.subtitleSize) { v -> update { it.copy(subtitleSize = v) } }
             SettingsSwitch("Subtitles on by default", "Turns on English (or the first available) subtitles automatically", s.subsDefault) { v -> update { it.copy(subsDefault = v) } }
+            SettingsSwitch("Suggest a lower quality when it keeps buffering", "Offers to switch down after repeated stalls", s.autoLowerQuality) { v -> update { it.copy(autoLowerQuality = v) } }
+            SettingsSwitch("Keep audio playing in the background", "Lock-screen and notification controls; stops when you close the player", s.backgroundAudio) { v -> update { it.copy(backgroundAudio = v) } }
             SettingsSwitch("Play next episode automatically", "Shows an \"Up next\" countdown when an episode ends", s.autoNext) { v -> update { it.copy(autoNext = v) } }
             SettingsSwitch("Collection theme music", "Plays the theme when you open a collection", s.themeMusic) { v -> update { it.copy(themeMusic = v) } }
+
+            SettingsGroup("Appearance")
+            SettingsChoice("Theme", listOf(0 to "Dark", 1 to "AMOLED black"), ThemePrefs.mode) { v -> ThemePrefs.set(v, ThemePrefs.accent) }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("Accent colour", color = TextC, fontSize = 15.sp)
+                Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ThemePrefs.accents.forEachIndexed { i, (_, argb) ->
+                        Box(
+                            Modifier.size(36.dp).clip(CircleShape).background(Color(argb))
+                                .border(if (i == ThemePrefs.accent) 3.dp else 0.dp, Color.White, CircleShape)
+                                .clickable { ThemePrefs.set(ThemePrefs.mode, i) },
+                        )
+                    }
+                }
+            }
 
             SettingsGroup("Downloads")
             SettingsSwitch("Download over Wi-Fi only", "Saves your mobile data", s.wifiOnlyDownloads) { v -> update { it.copy(wifiOnlyDownloads = v) } }
             SettingsAction("Downloaded videos", Formatter.formatFileSize(ctx, dlBytes) + " used", onDownloads)
 
             SettingsGroup("Storage")
-            SettingsAction("Clear image & info cache", Formatter.formatFileSize(ctx, cacheBytes) + " (posters, cast, descriptions)") {
+            SettingsAction("Clear cache", Formatter.formatFileSize(ctx, cacheBytes) + " (posters, cast info, preloaded video)") {
                 Repo.clearCache(ctx)
                 cacheBytes = Repo.cacheBytes(ctx)
                 dlBytes = Downloads.usedBytes(ctx)
                 toast("Cache cleared")
             }
+
+            SettingsGroup("Developer")
+            SettingsSwitch("Show playback time in the player", "Handy for noting skip-intro times for skips.json", s.showTimestamp) { v -> update { it.copy(showTimestamp = v) } }
 
             SettingsGroup("About")
             SettingsAction("Version", Updater.versionName(ctx), null)
@@ -74,6 +98,7 @@ fun SettingsScreen(onBack: () -> Unit, onDownloads: () -> Unit, onReport: () -> 
             }
             SettingsAction("Report a problem", "Send the details to the developer", onReport)
         }
+    }
     }
 }
 

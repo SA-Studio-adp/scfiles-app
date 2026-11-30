@@ -66,6 +66,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.0")
     implementation("androidx.media3:media3-ui:1.5.0")
     implementation("androidx.media3:media3-cast:1.5.0")                 // CastPlayer (Chromecast)
+    implementation("androidx.media3:media3-session:1.5.0")              // notification, lock screen, Bluetooth controls
     implementation("androidx.mediarouter:mediarouter:1.7.0")            // the Cast button
     implementation("androidx.appcompat:appcompat:1.7.0")
 

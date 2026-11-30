@@ -54,6 +54,8 @@ fun HomeScreen(
     val watched by Prefs.watched.collectAsStateWithLifecycle(initialValue = emptySet())
     var menuKey by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val layout = rememberLayout()
+    val online by Net.online.collectAsStateWithLifecycle()
 
     Column(Modifier.fillMaxSize().background(Bg).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -61,6 +63,17 @@ fun HomeScreen(
             IconButton(onClick = onSearch) { Icon(Icons.Default.Search, contentDescription = "Search", tint = TextC) }
             IconButton(onClick = onDownloads) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Downloads", tint = TextC) }
             IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextC) }
+        }
+
+        if (!online) {                                           // offline mode: say so, and point at what still works
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    .background(Surface1, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).padding(start = 14.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("You're offline · downloaded titles still play", color = Amber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                TextButton(onClick = onDownloads) { Text("Downloads", color = Amber) }
+            }
         }
 
         val cat = catalog
@@ -72,6 +85,15 @@ fun HomeScreen(
                         ?: cat.seriesById(p.id)?.let { Entry(it.id, it.tmdbId, true, null) }
                     e?.let { it to p }
                 }
+                /* "Recommended for you": TMDB recommendations for what you watched, kept to titles that exist in your catalog */
+                val seedIds = remember(progress, watched) { (progress.map { it.id } + watched.map { it.substringBefore(":s") }).distinct().take(6) }
+                val seeds = seedIds.mapNotNull { sid ->
+                    cat.movie(sid)?.let { Entry(it.id, it.tmdbId, false, null) }
+                        ?: cat.collectionMovie(sid)?.let { Entry(it.id, it.tmdbId, false, null) }
+                        ?: cat.seriesById(sid)?.let { Entry(it.id, it.tmdbId, true, null) }
+                }.take(4)
+                val recs by produceState<List<Entry>>(emptyList(), cat, seedIds) { value = Repo.recommend(cat, seeds, seedIds.toSet()) }
+
                 LazyColumn(contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
                     if (resume.isNotEmpty()) {
                         item { SectionTitle("Continue watching") }
@@ -80,7 +102,7 @@ fun HomeScreen(
                                 items(resume, key = { it.second.key }) { (e, p) ->
                                     Box {
                                         PosterCard(
-                                            e, Modifier.width(120.dp),
+                                            e, Modifier.width(layout.posterWidth),
                                             progress = if (p.durMs > 0) p.posMs.toFloat() / p.durMs else null,
                                             subtitle = if (p.season > 0) "S${p.season} · E${p.episode}" else null,
                                             onLongClick = { menuKey = p.key },
@@ -100,12 +122,22 @@ fun HomeScreen(
                             }
                         }
                     }
+                    if (recs.isNotEmpty()) {
+                        item { SectionTitle("Recommended for you") }
+                        item {
+                            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(recs, key = { it.id }) { e ->
+                                    PosterCard(e, Modifier.width(layout.posterWidth), watched = !e.series && e.id in watched) { onOpen(e) }
+                                }
+                            }
+                        }
+                    }
                     item { SectionTitle("Movies", "See all") { onLibrary("movies") } }
                     item {
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             items(cat.movies.take(40), key = { it.id }) { m ->
                                 val e = Entry(m.id, m.tmdbId, false, m.extras)
-                                PosterCard(e, Modifier.width(120.dp), watched = m.id in watched) { onOpen(e) }
+                                PosterCard(e, Modifier.width(layout.posterWidth), watched = m.id in watched) { onOpen(e) }
                             }
                         }
                     }
@@ -115,7 +147,7 @@ fun HomeScreen(
                             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(cat.series, key = { it.id }) { s ->
                                     val e = Entry(s.id, s.tmdbId, true, null)
-                                    PosterCard(e, Modifier.width(120.dp)) { onOpen(e) }
+                                    PosterCard(e, Modifier.width(layout.posterWidth)) { onOpen(e) }
                                 }
                             }
                         }
@@ -125,7 +157,7 @@ fun HomeScreen(
                         item {
                             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(cat.collections.entries.toList(), key = { it.key }) { (key, c) ->
-                                    CollectionCard(c, Modifier.width(240.dp)) { onCollection(key) }
+                                    CollectionCard(c, Modifier.width(layout.collectionWidth)) { onCollection(key) }
                                 }
                             }
                         }

@@ -31,8 +31,13 @@ import kotlinx.coroutines.launch
 import com.scfiles.app.data.*
 
 @Composable
-fun DetailScreen(id: String, initialSeason: Int = 0, onBack: () -> Unit, onPlay: (id: String, season: Int, episode: Int) -> Unit) {
+fun DetailScreen(
+    id: String, initialSeason: Int = 0, onBack: () -> Unit,
+    onPlay: (id: String, season: Int, episode: Int) -> Unit,
+    onOpenEntry: (Entry) -> Unit = {},
+) {
     val ctx = LocalContext.current
+    val layout = rememberLayout()
     val titleState = remember { mutableStateOf("") }
     val catalog by Repo.catalog.collectAsStateWithLifecycle()
     val progress by Prefs.progress.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -67,9 +72,14 @@ fun DetailScreen(id: String, initialSeason: Int = 0, onBack: () -> Unit, onPlay:
             val last = progress.firstOrNull { it.id == id }
             val firstEp = seasons.firstOrNull()?.let { s -> s.episodes.minByOrNull { it.ep_number }?.let { s.season_number to it.ep_number } }
 
-            LazyColumn(contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
+            LazyColumn(
+                modifier = Modifier.widthIn(max = layout.contentMax).align(Alignment.TopCenter),
+                contentPadding = WindowInsets.navigationBars.asPaddingValues(),
+            ) {
                 item {
-                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 10f).background(Surface2)) {
+                    // never taller than ~55 % of the screen: a landscape phone or tablet would otherwise show a giant backdrop
+                    val backdropH = minOf(minOf(layout.widthDp.toFloat(), layout.contentMax.value) * 10f / 16f, layout.heightDp * 0.55f).dp
+                    Box(Modifier.fillMaxWidth().height(backdropH).background(Surface2)) {
                         tmdbImage(meta?.backdrop_path ?: meta?.poster_path, "w780")?.let {
                             AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                         }
@@ -195,6 +205,20 @@ fun DetailScreen(id: String, initialSeason: Int = 0, onBack: () -> Unit, onPlay:
                             )
                             IconButton(onClick = { shareLink(ctx, "$shownTitle · S$seasonSel E${ep.ep_number}", Links.episode(id, seasonSel, ep.ep_number)) }) {
                                 Icon(Icons.Default.Share, contentDescription = "Share episode", tint = Muted)
+                            }
+                        }
+                    }
+                }
+                /* More like this: TMDB recommendations that exist in your catalog */
+                item {
+                    val recs by produceState<List<Entry>>(emptyList(), tmdbId, cat) {
+                        value = if (tmdbId != null) Repo.recommend(cat, listOf(Entry(id, tmdbId, series != null, null)), setOf(id)) else emptyList()
+                    }
+                    if (recs.isNotEmpty()) {
+                        Column {
+                            SectionTitle("More like this")
+                            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(recs, key = { it.id }) { e -> PosterCard(e, Modifier.width(layout.posterWidth)) { onOpenEntry(e) } }
                             }
                         }
                     }

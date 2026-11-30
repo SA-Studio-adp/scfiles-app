@@ -1,6 +1,10 @@
 package com.scfiles.app.ui
 
+import android.Manifest
 import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
@@ -16,7 +20,13 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
+import androidx.media3.session.MediaSession
+import com.scfiles.app.PlaybackHolder
+import com.scfiles.app.PlaybackService
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,6 +71,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -93,6 +104,7 @@ private class Playable(
     val sources: List<Source>,
     val subs: Map<String, String>,
     val next: Pair<Int, Int>?,
+    val nextSources: List<Source>,
     val tmdbId: Long?,
     val isSeries: Boolean,
 )
@@ -103,10 +115,10 @@ private fun resolve(cat: Catalog, id: String, season: Int, episode: Int): Playab
         val sn = s.seasons.firstOrNull { it.season_number == season } ?: return null
         val ep = sn.episodes.firstOrNull { it.ep_number == episode } ?: return null
         val nextEp = sn.episodes.filter { it.ep_number > episode }.minByOrNull { it.ep_number }
-        return Playable("${prettyTitle(id)} · S$season E$episode", ep.sources, ep.subs, nextEp?.let { season to it.ep_number }, s.tmdbId, true)
+        return Playable("${prettyTitle(id)} · S$season E$episode", ep.sources, ep.subs, nextEp?.let { season to it.ep_number }, nextEp?.sources.orEmpty(), s.tmdbId, true)
     }
     val m = cat.movie(id) ?: cat.collectionMovie(id) ?: return null
-    return Playable(prettyTitle(id), m.sources, m.subtitles.orEmpty().filterValues { it.isNotBlank() }, null, m.tmdbId, false)
+    return Playable(prettyTitle(id), m.sources, m.subtitles.orEmpty().filterValues { it.isNotBlank() }, null, emptyList(), m.tmdbId, false)
 }
 
 /** cap 0 = best available; otherwise the best quality up to [cap] p (or the lowest one when everything is above it). */
@@ -143,6 +155,11 @@ private fun trackLabel(f: Format): String =
 /* ───── touch gestures: double-tap seek, swipe brightness / volume, hold for 2x ───── */
 private class GestureState { var mode = 0; var level = 0f; var fast = false }   // mode: 0 undecided, -1 ignore, 1 brightness, 2 volume
 private class Hud(val text: String, val sticky: Boolean = false)
+
+/** Rebuffering bookkeeping for the "switch to a lower quality?" prompt. */
+private class StallState { var wasReady = false; var since = 0L; var ignoreUntil = 0L; val hits = ArrayList<Long>() }
+
+private class SkipTarget(val label: String, val toMs: Long, val isNext: Boolean)
 
 private fun currentBrightness(act: Activity?): Float {
     val b = act?.window?.attributes?.screenBrightness ?: -1f
@@ -194,6 +211,12 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
     var subsDialog by remember { mutableStateOf(false) }
     var hud by remember { mutableStateOf<Hud?>(null) }
     var upNext by remember(key) { mutableStateOf<Int?>(null) }       // seconds left before the next episode starts
+    var stallPrompt by remember(key) { mutableStateOf<Int?>(null) }     // quality we suggest switching to
+    var stallDismissed by remember(key) { mutableStateOf(false) }
+    val stall = remember(key) { StallState() }
+    var marks by remember(key) { mutableStateOf<SkipMarks?>(null) }      // intro / recap / credits times
+    var skipNow by remember(key) { mutableStateOf<SkipTarget?>(null) }
+    var posMs by remember(key) { mutableLongStateOf(0L) }
 
     /* ───── landscape + immersive while playing ───── */
     DisposableEffect(Unit) {
@@ -212,9 +235,10 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
 
     /* ───── local player (text rendering is done by our overlay, so the built-in one stays off until a track is chosen) ───── */
     val exo = remember(key) {
-        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(20_000).setReadTimeoutMs(30_000)
         ExoPlayer.Builder(ctx)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx, MediaCache.factory(ctx))))
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(10_000)
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 90_000, 2_500, 5_000).build())
             .build()
             .also {
@@ -235,8 +259,10 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
         val item = when {
             target is CastPlayer -> MediaItem.Builder().setUri(src.url).setMimeType(Api.mimeOf(src.url))
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(p.title).build()).build()
-            local != null -> MediaItem.fromUri(Uri.fromFile(local.file))      // offline copy: no network needed
-            else -> MediaItem.fromUri(src.url)
+            local != null -> MediaItem.Builder().setUri(Uri.fromFile(local.file))      // offline copy: no network needed
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(p.title).build()).build()
+            else -> MediaItem.Builder().setUri(src.url)
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(p.title).build()).build()
         }
         target.setMediaItem(item, pos)
         target.prepare()
@@ -345,11 +371,110 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
         }
     }
 
+    /* ───── notification, lock-screen and Bluetooth controls (Android 13+ asks for notification permission once) ───── */
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    DisposableEffect(exo) {
+        val session = MediaSession.Builder(ctx, exo).setId("sc${System.nanoTime()}").build()
+        PlaybackHolder.session = session
+        val svc = PlaybackHolder.service
+        if (svc != null) runCatching { svc.addSession(session) }
+        else runCatching { ctx.startService(Intent(ctx, PlaybackService::class.java)) }
+        onDispose {
+            PlaybackHolder.service?.let { runCatching { it.removeSession(session) } }
+            if (PlaybackHolder.session === session) PlaybackHolder.session = null
+            session.release()
+            if (PlaybackHolder.session == null) PlaybackHolder.service?.stopSelf()
+        }
+    }
+
+    /* ───── slow connection: after repeated stalls offer the next lower quality ───── */
+    fun considerLowerQuality() {
+        if (stallDismissed || stallPrompt != null || offline != null) return
+        if (!settingsNow.autoLowerQuality || active.value !== exo) return
+        val lower = p.sources.filter { it.quality < qualityNow }.maxByOrNull { it.quality } ?: return
+        stallPrompt = lower.quality
+    }
+    LaunchedEffect(exo) {                                   // a stall that never ends (10 s+) counts double
+        while (true) {
+            delay(1_000)
+            val now = SystemClock.elapsedRealtime()
+            if (stall.since > 0L && now - stall.since > 10_000) {
+                stall.since = now
+                stall.hits.add(now); stall.hits.add(now)
+                considerLowerQuality()
+            }
+        }
+    }
+
+    /* ───── skip intro / recap / credits (times come from data/skips.json on the website) ───── */
+    LaunchedEffect(key) { marks = Skips.marks(ctx, id, season, episode) }
+    LaunchedEffect(marks, exo) {
+        val m = marks ?: return@LaunchedEffect
+        while (true) {
+            val pl = active.value
+            val posS = pl.currentPosition / 1000.0
+            val dur = pl.duration
+            val recap = m.recap; val intro = m.intro; val credits = m.credits
+            skipNow = when {
+                recap != null && recap.size >= 2 && posS >= recap[0] && posS < recap[1] - 1 ->
+                    SkipTarget("Skip recap", (recap[1] * 1000).toLong(), false)
+                intro != null && intro.size >= 2 && posS >= intro[0] && posS < intro[1] - 1 ->
+                    SkipTarget("Skip intro", (intro[1] * 1000).toLong(), false)
+                credits != null && posS >= credits && dur != C.TIME_UNSET && dur - pl.currentPosition > 8_000L ->
+                    SkipTarget(if (p.next != null) "Next episode" else "Skip credits", dur - 500, p.next != null)
+                else -> null
+            }
+            delay(500)
+        }
+    }
+    LaunchedEffect(settings.showTimestamp, exo) {          // developer overlay: read off the time for skips.json
+        if (!settings.showTimestamp) return@LaunchedEffect
+        while (true) { posMs = active.value.currentPosition; delay(250) }
+    }
+
+    /* ───── next episode: fetch its first MBs a little before this one ends, so it starts instantly ───── */
+    LaunchedEffect(exo, offlineChecked) {
+        val nx = p.next ?: return@LaunchedEffect
+        if (!offlineChecked || offline != null) return@LaunchedEffect
+        while (true) {
+            delay(3_000)
+            val pl = active.value
+            val dur = pl.duration
+            if (dur != C.TIME_UNSET && dur > 0 && dur - pl.currentPosition in 1L..100_000L) {
+                val nextKey = "$id:s${nx.first}:e${nx.second}"
+                if (p.nextSources.isNotEmpty() && Net.online.value && Downloads.ready(ctx, nextKey) == null) {
+                    val s = Prefs.settingsNow()
+                    val q = pickQuality(p.nextSources, if (Net.isWifi(ctx)) s.qualityWifi else s.qualityData)
+                    p.nextSources.firstOrNull { it.quality == q }?.let { MediaCache.prefetch(ctx, it.url, 8L * 1024 * 1024) }
+                }
+                break
+            }
+        }
+    }
+
     /* progress, up-next, picture-in-picture state, embedded cues, track list, errors */
     DisposableEffect(exo, castPlayer) {
         val handler = Handler(Looper.getMainLooper())
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
+                val now = SystemClock.elapsedRealtime()
+                if (state == Player.STATE_BUFFERING && stall.wasReady && now > stall.ignoreUntil && stall.since == 0L) stall.since = now
+                if (state == Player.STATE_READY) {
+                    if (stall.since > 0L) {
+                        val took = now - stall.since
+                        stall.since = 0L
+                        stall.hits.add(now)
+                        if (took > 8_000) stall.hits.add(now)
+                        stall.hits.removeAll { now - it > 90_000 }
+                        if (stall.hits.size >= 2) considerLowerQuality()
+                    }
+                    stall.wasReady = true
+                }
                 if (state == Player.STATE_ENDED) {
                     val d = active.value.duration.takeIf { it != C.TIME_UNSET } ?: 0L
                     CoroutineScope(Dispatchers.IO).launch { Prefs.save(Progress(key, id, season, episode, d, d)) }
@@ -362,7 +487,9 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
             override fun onVideoSizeChanged(videoSize: VideoSize) { Pip.setAspect(videoSize.width, videoSize.height) }
             override fun onPlayerError(error: PlaybackException) {
                 AppLog.e("player", "${error.errorCodeName} key=$key quality=$qualityNow offline=${offline != null}", error)
-                Toast.makeText(ctx, "Playback problem: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
+                val msg = if (!Net.online.value && offline == null) "You're offline. Downloaded titles play without a connection."
+                          else "Playback problem: ${error.errorCodeName}"
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
             }
             override fun onTracksChanged(tracks: Tracks) {
                 emb = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g ->
@@ -377,6 +504,10 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
             }
             override fun onPositionDiscontinuity(o: Player.PositionInfo, n: Player.PositionInfo, reason: Int) {
                 handler.removeCallbacksAndMessages(null)
+                if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                    stall.ignoreUntil = SystemClock.elapsedRealtime() + 4_000        // buffering after a seek is not a slow connection
+                    stall.since = 0L
+                }
             }
         }
         exo.addListener(l)
@@ -407,8 +538,8 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
         }
     }
 
-    /* leaving the app (or closing the picture-in-picture window) stops the video; casting keeps going */
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (active.value === exo) exo.pause() }
+    /* leaving the app / turning the screen off: keep the audio going (notification + lock-screen controls), unless disabled in Settings */
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (active.value === exo && !settingsNow.backgroundAudio) exo.pause() }
 
     /* "Up next" countdown */
     LaunchedEffect(upNext != null) {
@@ -528,6 +659,47 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
                 h.text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 72.dp)
                     .background(Color(0xB3000000), RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+
+        val lowerQ = stallPrompt
+        if (lowerQ != null && !inPip) {
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)
+                    .background(Color(0xE6141414), RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Slow connection · switch to ${lowerQ}p?", color = TextC, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(10.dp))
+                TextButton(onClick = { stallPrompt = null; stallDismissed = true }) { Text("Not now", color = Muted) }
+                Button(
+                    onClick = { quality = lowerQ; stallPrompt = null; stall.hits.clear() },
+                    colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black),
+                ) { Text("Switch", fontWeight = FontWeight.Bold) }
+            }
+        }
+
+        val sk = skipNow
+        if (sk != null && upNext == null && !inPip) {
+            Button(
+                onClick = {
+                    if (sk.isNext) {
+                        CoroutineScope(Dispatchers.IO).launch { Prefs.markWatched(key) }
+                        p.next?.let { onNext(it.first, it.second) }
+                    } else active.value.seekTo(sk.toMs)
+                    skipNow = null
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xE6FFFFFF), contentColor = Color.Black),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = if (controlsVisible) 96.dp else 40.dp),
+            ) { Text(sk.label, fontWeight = FontWeight.Bold) }
+        }
+
+        if (settings.showTimestamp && !inPip) {
+            Text(
+                "t = %.1f s".format(posMs / 1000.0), color = Color.White, fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 76.dp)
+                    .background(Color(0xB3000000), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
 

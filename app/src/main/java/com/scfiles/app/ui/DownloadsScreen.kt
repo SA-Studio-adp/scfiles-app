@@ -31,6 +31,7 @@ fun DownloadsScreen(onBack: () -> Unit, onPlay: (id: String, season: Int, episod
     var statuses by remember { mutableStateOf<Map<String, DlStatus>>(emptyMap()) }
     var used by remember { mutableLongStateOf(0L) }
     var confirm by remember { mutableStateOf<DownloadItem?>(null) }
+    val online by Net.online.collectAsStateWithLifecycle()
 
     LaunchedEffect(list) {
         while (true) {
@@ -42,13 +43,17 @@ fun DownloadsScreen(onBack: () -> Unit, onPlay: (id: String, season: Int, episod
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Bg).statusBarsPadding()) {
+    Box(Modifier.fillMaxSize().background(Bg).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.fillMaxHeight().widthIn(max = 720.dp)) {
         Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextC) }
             Text("Downloads", color = TextC, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Text(Formatter.formatFileSize(ctx, used) + " used", color = Muted, fontSize = 12.sp)
         }
 
+        if (!online) {
+            Text("Offline mode · downloaded titles play without a connection", color = Amber, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp))
+        }
         if (list.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text("Nothing downloaded yet.\nOpen a movie or episode and tap Download to watch it offline.", color = Muted, fontSize = 14.sp)
@@ -87,6 +92,7 @@ fun DownloadsScreen(onBack: () -> Unit, onPlay: (id: String, season: Int, episod
                 }
             }
         }
+    }
     }
 
     confirm?.let { item ->

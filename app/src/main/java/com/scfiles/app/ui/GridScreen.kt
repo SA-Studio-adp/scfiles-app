@@ -55,6 +55,7 @@ fun GridScreen(
     val ctx = LocalContext.current
     val isSearch = kind == "search"
     val isCollection = kind.startsWith("collection:")
+    val layout = rememberLayout()
 
     LaunchedEffect(Unit) { if (isSearch) runCatching { focus.requestFocus() } }
 
@@ -145,7 +146,7 @@ fun GridScreen(
                     Text(if (q.isEmpty()) "Nothing here yet" else "Nothing found for \"$query\"", color = Muted)
                 }
                 else -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(110.dp),
+                    columns = GridCells.Adaptive(layout.gridMin),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp) +
                         WindowInsets.navigationBars.asPaddingValues(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
