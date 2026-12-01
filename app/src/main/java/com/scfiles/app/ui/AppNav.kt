@@ -1,6 +1,12 @@
 package com.scfiles.app.ui
 
+import android.Manifest
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import com.scfiles.app.data.UpdateNotifier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
@@ -102,6 +108,18 @@ fun AppNav(link: Uri? = null, onLinkHandled: () -> Unit = {}) {
     }
 
     UpdateGate()
+
+    /* Android 13+: ask once (after the first catalog load) to allow update / download notifications */
+    val appCtx = LocalContext.current
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val catalogLoaded by Repo.catalog.collectAsStateWithLifecycle()
+    LaunchedEffect(catalogLoaded != null) {
+        val sp = appCtx.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
+        if (catalogLoaded != null && Build.VERSION.SDK_INT >= 33 && !UpdateNotifier.canPost(appCtx) && !sp.getBoolean("asked_notifications", false)) {
+            sp.edit().putBoolean("asked_notifications", true).apply()
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     /* offline mode: when the connection comes back, refresh the catalog; when the app is opened offline, go straight to the downloads */
     val online by Net.online.collectAsStateWithLifecycle()

@@ -1,7 +1,11 @@
 package com.scfiles.app.ui
 
+import android.Manifest
+import android.os.Build
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,6 +40,9 @@ fun SettingsScreen(onBack: () -> Unit, onDownloads: () -> Unit, onReport: () -> 
     var cacheBytes by remember { mutableLongStateOf(Repo.cacheBytes(ctx)) }
     var dlBytes by remember { mutableLongStateOf(Downloads.usedBytes(ctx)) }
     fun update(change: (AppSettings) -> AppSettings) { scope.launch { Prefs.updateSettings(change) } }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) Toast.makeText(ctx, "Allow notifications in Android settings to get update alerts", Toast.LENGTH_LONG).show()
+    }
     fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
 
     Box(Modifier.fillMaxSize().background(Bg).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
@@ -81,6 +88,12 @@ fun SettingsScreen(onBack: () -> Unit, onDownloads: () -> Unit, onReport: () -> 
                 cacheBytes = Repo.cacheBytes(ctx)
                 dlBytes = Downloads.usedBytes(ctx)
                 toast("Cache cleared")
+            }
+
+            SettingsGroup("Notifications")
+            SettingsSwitch("New version alerts", "A notification when an update is available, even when the app is closed (checked every few hours)", s.updateNotifications) { v ->
+                update { it.copy(updateNotifications = v) }
+                if (v && Build.VERSION.SDK_INT >= 33 && !UpdateNotifier.canPost(ctx)) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
 
             SettingsGroup("Developer")

@@ -70,6 +70,7 @@ object Updater {
             val newer = info.versionCode > currentVersionCode(ctx)
             available.value = if (newer) info else null
             lastStatus = if (newer) "update ${info.versionName} available" else "up to date"
+            if (newer) UpdateNotifier.notify(ctx, info) else UpdateNotifier.cancel(ctx)
             if (manual) nonce.value++
             return if (newer) info else null
         } catch (e: Exception) {

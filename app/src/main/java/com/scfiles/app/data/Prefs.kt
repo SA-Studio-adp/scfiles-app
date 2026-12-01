@@ -55,6 +55,7 @@ data class AppSettings(
     val autoLowerQuality: Boolean = true, // offer a lower quality when playback keeps buffering
     val backgroundAudio: Boolean = true,  // keep playing (audio) when the screen turns off / you leave the app
     val showTimestamp: Boolean = false,   // developer: show the playback time in the player (to note skip-intro markers)
+    val updateNotifications: Boolean = true, // notification when a new app version is available
 )
 
 object Prefs {
@@ -72,6 +73,7 @@ object Prefs {
     private val AUTO_LOWER = booleanPreferencesKey("s_auto_lower")
     private val BG_AUDIO = booleanPreferencesKey("s_bg_audio")
     private val SHOW_TS = booleanPreferencesKey("s_show_ts")
+    private val UPD_NOTIF = booleanPreferencesKey("s_upd_notif")
     private val ser = ListSerializer(Progress.serializer())
     private val dlSer = ListSerializer(DownloadItem.serializer())
 
@@ -136,6 +138,7 @@ object Prefs {
         autoLowerQuality = p[AUTO_LOWER] ?: true,
         backgroundAudio = p[BG_AUDIO] ?: true,
         showTimestamp = p[SHOW_TS] ?: false,
+        updateNotifications = p[UPD_NOTIF] ?: true,
     )
 
     val settings: Flow<AppSettings> by lazy { ctx.store.data.map { readSettings(it) } }
@@ -147,7 +150,7 @@ object Prefs {
             val n = change(readSettings(p))
             p[Q_WIFI] = n.qualityWifi; p[Q_DATA] = n.qualityData; p[SUB_SIZE] = n.subtitleSize
             p[SUBS_DEFAULT] = n.subsDefault; p[MUSIC] = n.themeMusic; p[AUTO_NEXT] = n.autoNext; p[DL_WIFI] = n.wifiOnlyDownloads
-            p[AUTO_LOWER] = n.autoLowerQuality; p[BG_AUDIO] = n.backgroundAudio; p[SHOW_TS] = n.showTimestamp
+            p[AUTO_LOWER] = n.autoLowerQuality; p[BG_AUDIO] = n.backgroundAudio; p[SHOW_TS] = n.showTimestamp; p[UPD_NOTIF] = n.updateNotifications
         }
     }
 

@@ -20,6 +20,7 @@ stream bot's `/dl/` links.
 | Slow connection | After repeated buffering the player offers *Switch to 480p?* (Settings can turn it off) |
 | Lock screen / Bluetooth | Media notification with play/pause/seek, lock-screen and headset controls; audio keeps playing when the screen turns off (setting) |
 | Skip intro / recap / credits | *Skip intro*, *Skip recap* and *Next episode* buttons from `data/skips.json` on your website (format below) |
+| Update notification | A background check every ~6 hours (even with the app closed) posts *SC Files x.y.z is available*; tap it to open the update dialog. One notification per version; the notification disappears once you are up to date. Switch in Settings → Notifications |
 | Offline mode | No connection: banner on Home, the app opens on **Downloads**, and the catalog refreshes when the connection returns |
 | Instant next episode | The first MBs of the next episode are fetched shortly before the current one ends |
 | Theme | Settings → Appearance: AMOLED black and six accent colours |

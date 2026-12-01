@@ -4,6 +4,7 @@ import android.app.Application
 import com.scfiles.app.data.AppLog
 import com.scfiles.app.data.Net
 import com.scfiles.app.data.Prefs
+import com.scfiles.app.data.UpdateScheduler
 import com.scfiles.app.ui.ThemePrefs
 import com.scfiles.app.data.Repo
 
@@ -15,5 +16,6 @@ class SCApp : Application() {
         Prefs.init(this)
         Net.init(this)
         ThemePrefs.load(this)
+        UpdateScheduler.schedule(this)
     }
 }
