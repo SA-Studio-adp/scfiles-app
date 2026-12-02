@@ -22,7 +22,7 @@ stream bot's `/dl/` links.
 | Skip intro / recap / credits | *Skip intro*, *Skip recap* and *Next episode* buttons from `data/skips.json` on your website (format below) |
 | Update notification | A background check every ~6 hours (even with the app closed) posts *SC Files x.y.z is available*; tap it to open the update dialog. One notification per version; the notification disappears once you are up to date. Switch in Settings → Notifications |
 | Offline mode | No connection: banner on Home, the app opens on **Downloads**, and the catalog refreshes when the connection returns |
-| Instant next episode | The first MBs of the next episode are fetched shortly before the current one ends |
+| Next episode | A **Next episode** button appears 30 s before the end (tap to jump straight in). The first MBs of the next episode are fetched ahead of time so it starts instantly. If you do nothing, the 5-second *Up next* countdown follows the end |
 | Theme | Settings → Appearance: AMOLED black and six accent colours |
 | Tablets / landscape | Larger posters and grids, readable column widths, backdrop never taller than the screen allows |
 | Settings | Quality on Wi-Fi vs mobile data, subtitle size/default, auto next episode, theme music, Wi-Fi-only downloads, clear cache, update check |

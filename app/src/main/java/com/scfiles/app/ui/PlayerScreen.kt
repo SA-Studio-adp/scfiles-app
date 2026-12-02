@@ -217,6 +217,7 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
     var marks by remember(key) { mutableStateOf<SkipMarks?>(null) }      // intro / recap / credits times
     var skipNow by remember(key) { mutableStateOf<SkipTarget?>(null) }
     var posMs by remember(key) { mutableLongStateOf(0L) }
+    var showNextBtn by remember(key) { mutableStateOf(false) }          // "Next episode" button, last 30 s
 
     /* ───── landscape + immersive while playing ───── */
     DisposableEffect(Unit) {
@@ -437,7 +438,19 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
         while (true) { posMs = active.value.currentPosition; delay(250) }
     }
 
-    /* ───── next episode: fetch its first MBs a little before this one ends, so it starts instantly ───── */
+    /* ───── "Next episode" button: appears when 30 seconds are left ───── */
+    LaunchedEffect(exo, p.next) {
+        if (p.next == null) return@LaunchedEffect
+        while (true) {
+            val pl = active.value
+            val dur = pl.duration
+            val left = if (dur == C.TIME_UNSET || dur <= 0L) Long.MAX_VALUE else dur - pl.currentPosition
+            showNextBtn = left in 1L..30_000L
+            delay(500)
+        }
+    }
+
+    /* ───── next episode: fetch its first MBs well before the button appears, so tapping it starts instantly ───── */
     LaunchedEffect(exo, offlineChecked) {
         val nx = p.next ?: return@LaunchedEffect
         if (!offlineChecked || offline != null) return@LaunchedEffect
@@ -693,6 +706,20 @@ private fun PlayerContent(id: String, season: Int, episode: Int, p: Playable, on
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = if (controlsVisible) 96.dp else 40.dp),
             ) { Text(sk.label, fontWeight = FontWeight.Bold) }
+        }
+
+        val upcoming = p.next
+        if (showNextBtn && upcoming != null && upNext == null && !inPip && sk?.isNext != true) {
+            Button(
+                onClick = {
+                    CoroutineScope(Dispatchers.IO).launch { Prefs.markWatched(key) }
+                    showNextBtn = false
+                    onNext(upcoming.first, upcoming.second)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xE6FFFFFF), contentColor = Color.Black),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = if (controlsVisible) 96.dp else 40.dp),
+            ) { Text("Next episode  ▶", fontWeight = FontWeight.Bold) }
         }
 
         if (settings.showTimestamp && !inPip) {
